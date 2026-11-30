@@ -45,6 +45,26 @@ atlas_field() {
     fi
 }
 
+# A hostname -I fallback can be private on a NAT host. Show it as detected,
+# but don't present it as the public panel URL unless the operator supplied it.
+atlas_panel_url() {
+    python3 - "$1" "$2" <<'PY'
+import ipaddress
+import sys
+
+domain, detected = sys.argv[1:]
+host = domain or "<your-public-address>"
+try:
+    address = ipaddress.ip_address(domain or detected)
+except ValueError:
+    pass
+else:
+    if domain or address.is_global:
+        host = f"[{address}]" if address.version == 6 else str(address)
+print(f"https://{host}/panel")
+PY
+}
+
 atlas_event() {
     local color=$A_DIM
     case "$1" in WARN) color=$A_WARN ;; FAIL) color=$A_FAIL ;; DONE) color=$A_BADGE ;; esac

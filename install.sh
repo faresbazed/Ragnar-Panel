@@ -121,7 +121,7 @@ fi
 PUBIP=$(curl -s4 --max-time 8 https://api.ipify.org || hostname -I | awk '{print $1}')
 HOST_FOR_LINKS="${DOMAIN:-$PUBIP}"
 atlas_field "Panel host" "${HOST_FOR_LINKS:-unknown}"
-atlas_field "Public IP" "${PUBIP:-unknown}"
+atlas_field "Detected IP" "${PUBIP:-unknown}"
 atlas_field "Nameserver" "${NS:-not specified}"
 
 # ---------------------------------------------------------------------
@@ -761,7 +761,7 @@ atlas_rule
 atlas_event DONE "Panel setup finished. Review any warnings above."
 atlas_stage 07 "Open your panel"
 atlas_field "Terminal" "menu  (or: ragnar)"
-atlas_field "Web / HTTPS" "https://${HOST_FOR_LINKS:-<your-domain>}/panel"
+atlas_field "Web / HTTPS" "$(atlas_panel_url "$DOMAIN" "$PUBIP")"
 atlas_field "Access" "Via HAProxy on 443; no public port 2053 needed"
 atlas_field "Login" "See the web login message above"
 atlas_field "Reset login" "Menu > Web panel > Reset admin password"

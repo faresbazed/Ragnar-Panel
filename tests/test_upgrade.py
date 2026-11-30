@@ -270,6 +270,20 @@ esac''')
         self.assertEqual(status.read_bytes(), before)
         self.assertEqual(self.backups(), [])
 
+    def test_panel_handoff_url(self):
+        for domain, ip, expected in [
+            ("", "10.12.34.56", "<your-public-address>"),
+            ("", "not-an-address", "<your-public-address>"),
+            ("", "2606:4700:4700::1111", "[2606:4700:4700::1111]"),
+            ("", "1.1.1.1", "1.1.1.1"),
+            ("panel.example.test", "10.12.34.56", "panel.example.test"),
+        ]:
+            with self.subTest(domain=domain, ip=ip):
+                url = subprocess.check_output(["bash", "-c",
+                    '. "$1"; atlas_panel_url "$2" "$3"', "test", self.src / "core/lifecycle-ui.sh",
+                    domain, ip], env=self.env, text=True)
+                self.assertEqual(url.strip(), f"https://{expected}/panel")
+
     def test_release_check_layout_and_color_follow_output_terminal(self):
         # A small check transcript fits in the PTY buffer without a concurrent reader.
         env = dict(self.env, TERM="xterm-256color", COLORTERM="truecolor", COLUMNS="36")
