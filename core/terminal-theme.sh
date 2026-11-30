@@ -2,9 +2,9 @@
 # Presentation only: never source the user's saved preference.
 THEMES=(default orchid evergreen cobalt parchment)
 THEME_HINTS=("Terminal colors" "Plum and lilac" "Pine and sage" "Midnight and blue" "Warm paper and ink")
-LAYOUTS=(classic boxed compact ledger)
-LAYOUT_HINTS=("Original hairline view" "Rounded card panels" "Two-column split HUD" "Double-ruled console")
-LAYOUT=classic
+LAYOUTS=(classic boxed compact ledger atlas)
+LAYOUT_HINTS=("Original hairline view" "Rounded card panels" "Two-column split HUD" "Double-ruled console" "Numbered signal atlas")
+LAYOUT=atlas
 LAYOUT_FILE=''
 UI_BOX_OPEN=0
 
@@ -31,13 +31,14 @@ theme_apply() {
             paper=0b1730/17/0; ink=ecf3ff/255/7; accent=73a9ff/111/6; muted=a8bad4/146/7 ;;
         parchment)
             paper=e8dcc3/187/7; ink=30281f/235/0; accent=65402e/94/0; muted=655846/240/0 ;;
-        *) set -- default ;;
+        *) set -- default
+           paper=111a20/234/0; ink=f3f1df/230/7; accent=94e2c8/116/6; muted=9aaeb5/109/7 ;;
     esac
     THEME=$1
     C=''; B=''; DIM=''; G=''; Y=''; R=''; N=''; BADGE=''; CANVAS=''
     [[ $COLOR_MODE != none ]] || return 0
     B=$'\e[1m'; N=$'\e[0m'
-    if [[ $THEME == default ]]; then
+    if [[ $THEME == default && $LAYOUT != atlas ]]; then
         C=$'\e[36m'; DIM=$'\e[90m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; BADGE=$'\e[7;36m'
         return 0
     fi
@@ -56,8 +57,8 @@ theme_apply() {
 
 layout_apply() {
     case "$1" in
-        classic|boxed|compact|ledger) LAYOUT=$1 ;;
-        *) LAYOUT=classic ;;
+        classic|boxed|compact|ledger|atlas) LAYOUT=$1 ;;
+        *) LAYOUT=atlas ;;
     esac
 }
 
@@ -97,8 +98,8 @@ theme_load() {
                elif [[ $colors =~ ^[0-9]+$ ]] && (( colors >= 8 )); then COLOR_MODE=ansi; fi ;;
         esac
     fi
-    theme_apply "$saved"
     layout_load
+    theme_apply "$saved"
 }
 
 theme_save() {
@@ -141,6 +142,12 @@ layout_option() {
     opt "$key" "$label" "$hint"
 }
 
+layout_select() {
+    theme_reset_terminal
+    layout_apply "$1"
+    theme_apply "$THEME"
+}
+
 layout_menu() {
     local i selected message=''
     while true; do
@@ -154,12 +161,12 @@ layout_menu() {
         menu_choice "Select a layout:" || return
         case "$MENU_CHOICE" in
             0) return ;;
-            [1-4]) selected=${LAYOUTS[MENU_CHOICE-1]} ;;
+            [1-5]) selected=${LAYOUTS[MENU_CHOICE-1]} ;;
             *) invalid_choice; continue ;;
         esac
         message=''
         layout_save "$selected" 2>/dev/null || message="Applied for this session only. Could not save preference."
-        layout_apply "$selected"
+        layout_select "$selected"
     done
 }
 
@@ -187,11 +194,11 @@ theme_menu() {
                 theme_save "$selected" 2>/dev/null || message="Applied for this session only. Could not save preference."
                 theme_reset_terminal
                 theme_apply "$selected" ;;
-            [6-9])
+            [6-9]|10)
                 selected=${LAYOUTS[MENU_CHOICE-6]}
                 message=''
                 layout_save "$selected" 2>/dev/null || message="Applied for this session only. Could not save preference."
-                layout_apply "$selected" ;;
+                layout_select "$selected" ;;
             *) invalid_choice; continue ;;
         esac
     done

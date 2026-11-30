@@ -6,14 +6,15 @@ A complete VPS panel in the style of the classic SSH/Xray autoscripts —
 one menu that runs SSH, WebSocket, SSL, Xray, Cloudflare, UDP and SlowDNS
 together **without the ports fighting each other**.
 
-[Terminal preview](docs/look.txt) — the dashboard shows host resources,
-transfer, accounts and service health above the numbered menus. On narrow
-terminals, values stack and optional hints give way to action labels.
+[Terminal preview](docs/look.txt) — **Signal Atlas** is the new terminal design.
+Four readouts show accounts, online users, and daily and monthly transfer.
+Services that need attention appear first. Numbered sections organize each
+screen; enter the key beside an action (not the section number).
 Press **T · Appearance** to select Orchid, Evergreen, Cobalt or Parchment,
-or to restore the default terminal colors; press **L · Layout** (or keys 6–9
-inside Appearance) to switch between **Classic**, **Boxed** (rounded card
-panels), **Compact** (two-column split HUD) and **Ledger** (double-ruled
-console). Preferences are saved per user in `$XDG_CONFIG_HOME/ragnar/terminal-theme`
+or to restore the default colors. Press **L · Layout** to switch between
+**Classic**, **Boxed**, **Compact**, **Ledger** and **Atlas** (keys 1–5, or
+6–10 inside Appearance). Saved layouts and palette choices are respected.
+Preferences are saved per user in `$XDG_CONFIG_HOME/ragnar/terminal-theme`
 and `$XDG_CONFIG_HOME/ragnar/terminal-layout` (normally under `~/.config/ragnar/`),
 independently of the web panel.
 Use `NO_COLOR=1 menu` for unstyled output without changing your preference.

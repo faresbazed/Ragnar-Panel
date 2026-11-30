@@ -17,6 +17,7 @@ PAGES = {
     "zivpn": ("zivpn_menu", "UDP ZIVPN"),
     "udp": ("udpcustom_menu", "UDP Custom"),
     "slowdns": ("slowdns_menu", "SlowDNS / DNSTT"),
+    "slipstream": ("slipstream_menu", "Slipstream"),
     "cloudflare": ("cloudflared_menu", "Cloudflare"),
     "web": ("webpanel_menu", "Web panel"),
     "tools": ("tools_menu", "Tools & diagnostics"),
@@ -41,6 +42,7 @@ systemctl() {
     done
 }
 ss() { :; }
+dnstm() { :; }
 slowdns_build() { kv Build 'Turbo patch active' "$G"; }
 """
 SETTINGS = {"ns": "ns.example.test", "slowdns_target": 109, "slowdns_mtu": 1232,
@@ -54,7 +56,7 @@ class MenuTests(unittest.TestCase):
         self.base = Path(tmp.name)
         self.bin = self.base / "bin"
         self.bin.mkdir()
-        for cmd in ("bash", "cat", "dirname", "grep", "mkdir", "mktemp", "mv",
+        for cmd in ("awk", "bash", "cat", "dirname", "grep", "mkdir", "mktemp", "mv",
                     "python3", "readlink", "rm", "stty", "tput"):
             (self.bin / cmd).symlink_to(shutil.which(cmd))
         self.core = self.base / "core"
@@ -117,13 +119,13 @@ if __name__ == '__main__':
                         r"Resolver\s+1\.1\.1\.1:53", r"SSH\s+127\.0\.0\.1:109", r"MTU\s+1400"):
             self.assertRegex(text, pattern)
         dashboard = self.render("dashboard", 80)
-        self.assertRegex(dashboard, r"Total\s+14")
-        self.assertRegex(dashboard, r"Online\s+3")
+        self.assertRegex(dashboard, r"│ 14\s+│ 3\s+│ 1.2 GiB\s+│ 8.4 GiB")
+        self.assertRegex(dashboard, r"│ Accounts\s+│ Online\s+│ Today\s+│ Month")
 
     def test_terminal_width_and_color(self):
         phone = self.render("slowdns", 40, tty=True)
         wide = self.render("slowdns", 96, tty=True)
-        self.assertIn("\x1b[36m", phone)
+        self.assertIn("\x1b[38;5;116m", phone)
         self.assertIn(SETTINGS["slowdns_pubkey"], phone)
         for width, output in ((40, phone), (96, wide)):
             rule = next(s for s in ANSI.sub("", output).splitlines() if "TUNNEL PROFILE" in s)
@@ -146,8 +148,7 @@ if __name__ == '__main__':
                 self.assertIn("PACKET PATH", page)
         self.assertIn("Default [current]", self.render("appearance", 40, keys="1\n0\n"))
         restored = self.render("dashboard", 80, tty=True)
-        self.assertIn("\x1b[36m", restored)
-        self.assertNotIn("\x1b[48;", restored)
+        self.assertIn("\x1b[48;5;234m", restored)
 
     def test_theme_capabilities_and_plain_output(self):
         self.render("appearance", 80, keys="4\n0\n")
@@ -174,10 +175,11 @@ if __name__ == '__main__':
         self.assertIn("Orchid [current]", self.render("appearance", 40, keys="2\n0\n", MENU=str(link)))
 
     def test_select_persist_and_fit_all_layouts(self):
-        self.assertIn("Classic [current]", self.render("layout", 40))
-        self.assertIn("Classic [current]", self.render("appearance", 40))
+        self.assertIn("Atlas [current]", self.render("layout", 40))
+        self.assertIn("Atlas [current]", self.render("appearance", 40))
         self.assertFalse(self.layout_preference.exists())
         markers = [
+            (1, 6, "classic", "VPS CONSOLE"),
             (2, 7, "boxed", "╭─ HOST"),
             (3, 8, "compact", "▸ HOST & RESOURCES"),
             (4, 9, "ledger", "══╡ HOST ╞"),
@@ -206,8 +208,26 @@ if __name__ == '__main__':
         # Restore classic via Appearance key 6 and verify invalid saved value falls back.
         self.assertIn("Classic [current]", self.render("appearance", 40, keys="6\n0\n"))
         self.assertEqual(self.layout_preference.read_text(), "classic\n")
+        old = self.render("dashboard", 40, tty=True)
+        self.assertIn("\x1b[36m", old)
+        self.assertNotIn("\x1b[48;", old)
         self.layout_preference.write_text("not a layout\n")
-        self.assertIn("Classic [current]", self.render("layout", 40))
+        self.assertIn("Atlas [current]", self.render("layout", 40))
+
+    def test_atlas_directory_and_section_index(self):
+        labels = ("SSH / SSL accounts", "Xray accounts", "UDP ZIVPN", "UDP Custom", "SlowDNS",
+                  "Cloudflare", "Web panel", "Status", "Tools", "Update panel", "Clear RAM cache",
+                  "Reboot VPS", "Uninstall panel", "Slipstream", "Appearance", "Layout", "Exit")
+        for width in (32, 40, 60, 72, 80, 96):
+            page = self.render("dashboard", width)
+            for key, label in zip([*range(1, 15), "t", "l", "x"], labels):
+                self.assertRegex(page, rf"\b{key} [›!‹]  {re.escape(label)}\b")
+            self.assertIn("Offline (1)  ZIVPN", page)
+            self.assertIn("No tunnel (1)  cloudflared", page)
+            self.assertRegex(page, r"01 / SIGNAL READOUT")
+        self.assertIn("Atlas [current]", self.render("appearance", 40, keys="6\n10\n0\n"))
+        self.assertEqual(self.layout_preference.read_text(), "atlas\n")
+        self.assertIn("\x1b[48;2;17;26;32m", self.render("ssh", 40, tty=True, COLORTERM="truecolor"))
 
 
 if __name__ == "__main__":
