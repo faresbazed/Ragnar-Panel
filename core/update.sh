@@ -25,6 +25,7 @@ LOG="$BASE/update.log"
 STATUS="$BASE/update-status.json"
 VERSION_FILE="$BASE/version"
 LOCK="/var/lock/ragnar-update.lock"
+ui_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The installer replaces this very script while an update runs, and a
 # shell reading a file that changes under it can skip or garble lines.
@@ -32,17 +33,23 @@ LOCK="/var/lock/ragnar-update.lock"
 case "$0" in
     "$BASE"/*)
         if [ "${1:-}" != check ] && [ -z "${RAGNAR_UPDATE_COPY:-}" ]; then
-            _tmp="$(mktemp /tmp/ragnar-update-self.XXXXXX.sh)" || exit 1
-            trap 'rm -f "$_tmp"' EXIT
-            cp "$0" "$_tmp" || exit 1
-            RAGNAR_UPDATE_COPY=1 bash "$_tmp" "$@"
+            _tmp="$(mktemp -d /tmp/ragnar-update-self.XXXXXX)" || exit 1
+            trap 'rm -rf -- "$_tmp"' EXIT
+            cp -- "$0" "$_tmp/update.sh" && cp -- "$ui_dir/lifecycle-ui.sh" "$_tmp/" || exit 1
+            RAGNAR_UPDATE_COPY=1 bash "$_tmp/update.sh" "$@"
             exit $?
         fi
         ;;
 esac
 
-say() { echo -e "\033[96m[UPDATE]\033[0m $*"; }
-err() { echo -e "\033[91m[UPDATE] $*\033[0m" >&2; }
+. "$ui_dir/lifecycle-ui.sh" || { printf '[FAIL] Cannot load update screen.\n' >&2; exit 1; }
+atlas_init
+err() { atlas_event FAIL "$*" >&2; }
+
+release_pair() {
+    atlas_field "Installed" "$(short "$1")"
+    atlas_field "Latest" "$(short "$2")"
+}
 
 write_status() {  # write_status <state> <version> <message>
     local tmp
@@ -84,19 +91,21 @@ short() { [ -n "$1" ] && echo "${1:0:7}" || echo "unknown"; }
 
 # ---------------------------------------------------------------------
 if [ "${1:-}" = "check" ]; then
+    atlas_header "RELEASE CHECK"
     cur="$(current_sha)"; lat="$(latest_sha)"
     [ -n "$lat" ] || { err "Could not reach GitHub."; exit 1; }
-    echo "Installed: $(short "$cur")"
-    echo "Latest   : $(short "$lat")"
+    release_pair "$cur" "$lat"
     if [ -n "$cur" ] && [ "$cur" = "$lat" ]; then
-        echo "The panel is up to date."
+        atlas_event DONE "The panel is up to date."
     else
-        echo "An update is available."
+        atlas_event INFO "An update is available."
     fi
     exit 0
 fi
 
 # ---------------------------------------------------------------------
+atlas_header "PANEL UPGRADE"
+atlas_stage 01 "Compare releases"
 [ "$(id -u)" = 0 ] || { err "Run as root."; exit 1; }
 [ "$BASE" = /etc/ragnar ] || { err "The installer only supports /etc/ragnar; refusing to back up a different directory."; exit 1; }
 mkdir -p "$BASE" /var/lock || exit 1
@@ -120,17 +129,18 @@ if [ -z "$lat" ]; then
     write_status "failed" "$cur" "Could not reach GitHub; nothing changed."
     exit 1
 fi
-say "Installed: $(short "$cur")   Latest: $(short "$lat")"
+release_pair "$cur" "$lat"
 if [ "$FORCE" = 0 ] && [ "$cur" = "$lat" ]; then
-    say "Already up to date - nothing to do (pass --force to reinstall files)."
+    atlas_event DONE "Already up to date. Use --force to reinstall files."
     write_status "uptodate" "$cur" "Already up to date."
     exit 0
 fi
 
-WORK="$(mktemp -d /tmp/ragnar-update.XXXXXX)" || { write_status "failed" "$cur" "Cannot create download directory."; exit 1; }
+atlas_stage 02 "Fetch release archive"
+WORK="$(mktemp -d /tmp/ragnar-update.XXXXXX)" || { err "Cannot create download directory."; write_status "failed" "$cur" "Cannot create download directory."; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
-say "Downloading the latest panel code..."
+atlas_field "Revision" "$(short "$lat")"
 if ! curl -fsSL --max-time 300 -H "Cache-Control: no-cache" \
         "https://codeload.github.com/$REPO/tar.gz/$lat" -o "$WORK/src.tgz" \
         >> "$LOG" 2>&1; then
@@ -139,6 +149,7 @@ if ! curl -fsSL --max-time 300 -H "Cache-Control: no-cache" \
     exit 1
 fi
 if ! tar -xzf "$WORK/src.tgz" -C "$WORK" >> "$LOG" 2>&1; then
+    err "Archive extraction failed; nothing changed."
     write_status "failed" "$cur" "Archive extraction failed; nothing changed."
     exit 1
 fi
@@ -150,11 +161,13 @@ if [ "${#installers[@]}" != 1 ] || [ ! -f "${installers[0]}" ]; then
 fi
 SRC_DIR=${installers[0]%/install.sh}
 
+atlas_stage 03 "Back up panel state"
 BACKUP=$(mktemp "/root/ragnar-backup-pre-update-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar.gz") || {
+    err "Cannot create backup; nothing changed."
     write_status "failed" "$cur" "Cannot create backup; nothing changed."
     exit 1
 }
-say "Backing up panel state to $BACKUP ..."
+atlas_field "Archive" "$BACKUP"
 # Enter the data directory even if /etc/ragnar itself is a symlink. Keep
 # the historical ragnar/ archive prefix without following interior symlinks.
 backup_cmd=(tar -czf "$BACKUP" -C "$BASE" '--transform=flags=rh;s|^\.|ragnar|' .)
@@ -171,13 +184,14 @@ fi
 
 # The installer alone validates state, snapshots command links and deploys code.
 REC_VER="$lat"
-say "Installing the new version (users, keys and settings are kept)..."
+atlas_stage 04 "Apply release"
+atlas_event INFO "Keeping users, keys and settings."
 write_status "running" "$cur" "Installing version $(short "$REC_VER")..."
 ( cd "$SRC_DIR" && unset RAGNAR_DOMAIN RAGNAR_NS && RAGNAR_UPDATE=1 bash install.sh ) 2>&1 | tee -a "$LOG"
 rc="${PIPESTATUS[0]}"
 if [ "$rc" != 0 ]; then
-    err "Installer failed (exit $rc) - see $LOG"
-    err "Your previous state is backed up at $BACKUP"
+    err "Installer failed (exit $rc). Review the log before retrying."
+    printf '    Log: %s\n    Recovery archive: %s\n' "$LOG" "$BACKUP" >&2
     write_status "failed" "$cur" \
         "Installer failed (exit $rc). Backup of the old state: $BACKUP"
     exit "$rc"
@@ -187,10 +201,13 @@ if ! { ver_tmp=$(mktemp "$BASE/.version.XXXXXX") &&
        printf '%s %s\n' "$REC_VER" "$(date -Is)" > "$ver_tmp" &&
        mv -fT "$ver_tmp" "$VERSION_FILE"; }; then
     [ -z "$ver_tmp" ] || rm -f -- "$ver_tmp"
+    err "Cannot record installed version. Backup: $BACKUP"
     write_status "failed" "$cur" "Cannot record installed version. Backup: $BACKUP"
     exit 1
 fi
 write_status "done" "$REC_VER" "Updated to $(short "$REC_VER"). Backup: $BACKUP"
 systemctl restart ragnar-web 2>/dev/null || true
-say "Panel updated to version $(short "$REC_VER")."
+atlas_rule
+atlas_event DONE "Panel updated to version $(short "$REC_VER")."
+atlas_field "Recovery" "$BACKUP"
 exit 0

@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import pty
 import re
 import shutil
 import subprocess
@@ -94,6 +95,8 @@ esac''')
         self.write(self.base / "version", "previous yesterday\n")
         self.updater = self.base / "core/update.sh"
         self.write(self.updater, (self.src / "core/update.sh").read_text())
+        self.write(self.updater.with_name("lifecycle-ui.sh"),
+                   (self.src / "core/lifecycle-ui.sh").read_text())
         self.write(self.base / "menu.sh", "old code\n")
         # First install registered an absent rules file; there was no package
         # baseline. Never adopt the panel's own saved rules as the original.
@@ -124,11 +127,17 @@ esac''')
         return list((self.host / "root").glob("*.tar.gz"))
 
     def test_repeated_updates_preserve_identity_and_first_install_baselines(self):
-        self.update(RAGNAR_DOMAIN="unrelated.test", RAGNAR_NS="other.test")
+        run = self.update(RAGNAR_DOMAIN="unrelated.test", RAGNAR_NS="other.test")
+        self.assertIn("PANEL UPGRADE", run.stdout)
+        self.assertIn("03  / Back up panel state", run.stdout)
+        self.assertIn("Reinstall / preserve existing state", run.stdout)
+        self.assertIn("https://example.test/panel", run.stdout)
+        self.assertNotIn("Domain >", run.stdout + run.stderr)
+        self.assertNotIn("\x1b", (self.base / "update.log").read_text())
         self.update("--force")
         self.assertEqual(self.status()["state"], "done")
         self.assertEqual((self.base / "version").read_text().split()[0], SHA)
-        for code in ("menu.sh", "core/terminal-theme.sh"):
+        for code in ("menu.sh", "core/terminal-theme.sh", "core/lifecycle-ui.sh"):
             self.assertEqual((self.base / code).read_bytes(), (self.src / code).read_bytes())
         for name, data in self.saved.items():
             self.assertEqual((self.base / name).read_text(), data, name)
@@ -148,12 +157,17 @@ esac''')
             with tarfile.open(path) as tar:
                 for name, data in self.saved.items():
                     self.assertEqual(tar.extractfile("ragnar/" + name).read(), data.encode())
-        self.update()
+        run = self.update()
+        self.assertIn("Already up to date", run.stdout)
+        self.assertNotIn("Apply release", run.stdout)
         self.assertEqual(self.status()["state"], "uptodate")
         self.assertEqual(len(self.backups()), 2)
 
     def test_failed_install_stays_retryable(self):
-        self.update(ok=False, FAIL_HAPROXY="1")
+        run = self.update(ok=False, FAIL_HAPROXY="1")
+        self.assertIn("[FAIL] Installer failed", run.stderr)
+        self.assertIn(str(self.backups()[0]), run.stderr)
+        self.assertNotIn("Panel updated to version", run.stdout)
         self.assertEqual(self.status()["state"], "failed")
         self.assertIn(str(self.backups()[0]), self.status()["message"])
         self.assertEqual((self.base / "version").read_text(), "previous yesterday\n")
@@ -255,6 +269,51 @@ esac''')
             self.update(ok=False)
         self.assertEqual(status.read_bytes(), before)
         self.assertEqual(self.backups(), [])
+
+    def test_release_check_layout_and_color_follow_output_terminal(self):
+        # A small check transcript fits in the PTY buffer without a concurrent reader.
+        env = dict(self.env, TERM="xterm-256color", COLORTERM="truecolor", COLUMNS="36")
+        for no_color in (False, True):
+            with self.subTest(no_color=no_color):
+                master, slave = pty.openpty()
+                try:
+                    result = subprocess.run(["bash", self.updater, "check"], env={
+                        **env, **({"NO_COLOR": "1"} if no_color else {})
+                    }, stdout=slave, stderr=subprocess.PIPE, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    output = os.read(master, 8192).decode().replace("\r", "")
+                finally:
+                    os.close(master)
+                    os.close(slave)
+                self.assertEqual("\x1b[" in output, not no_color)
+                plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+                self.assertIn("RAGNAR / SIGNAL ATLAS", plain)
+                self.assertIn("Installed\n      previou", plain)
+                self.assertLessEqual(max(map(len, plain.splitlines())), 36)
+        plain = self.update("check", TERM="xterm-256color", COLORTERM="truecolor").stdout
+        self.assertNotIn("\x1b", plain)
+        self.assertRegex(plain, r"Latest +abababa")
+
+    def test_fresh_install_asks_only_the_two_optional_questions(self):
+        shutil.rmtree(self.base)
+        # Stop deliberately at the first package step, after reading both answers.
+        self.shim("dpkg", "exit 1")
+        master, slave = pty.openpty()
+        try:
+            os.write(master, b"\nns.example.test\n")
+            run = subprocess.run(["bash", self.src / "install.sh"], env=self.env,
+                                 stdin=slave, capture_output=True, text=True, timeout=10)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Fresh installation", run.stdout)
+        self.assertIn("Domain >", run.stderr)
+        self.assertIn("SlowDNS nameserver >", run.stderr)
+        self.assertRegex(run.stdout, r"Panel host +192\.0\.2\.1")
+        self.assertRegex(run.stdout, r"Nameserver +ns\.example\.test")
+        self.assertIn("[FAIL] dpkg configuration failed", run.stdout)
+        self.assertNotIn("Open your panel", run.stdout)
 
 
 if __name__ == "__main__":
