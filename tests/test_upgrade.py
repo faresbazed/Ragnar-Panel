@@ -284,6 +284,11 @@ esac''')
                     domain, ip], env=self.env, text=True)
                 self.assertEqual(url.strip(), f"https://{expected}/panel")
 
+    def test_checkout_check_with_cdpath(self):
+        output = subprocess.check_output(["bash", "core/update.sh", "check"], cwd=self.src,
+                                         env=dict(self.env, CDPATH="."), text=True)
+        self.assertIn("RELEASE CHECK", output)
+
     def test_release_check_layout_and_color_follow_output_terminal(self):
         # A small check transcript fits in the PTY buffer without a concurrent reader.
         env = dict(self.env, TERM="xterm-256color", COLORTERM="truecolor", COLUMNS="36")

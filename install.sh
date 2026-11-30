@@ -11,7 +11,7 @@
 #   RAGNAR_DOMAIN=vpn.example.com RAGNAR_NS=ns.example.com sudo -E bash install.sh
 # =====================================================================
 set -u
-SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="/etc/ragnar"
 . "$SRC/core/lifecycle-ui.sh" || { printf '[FAIL] Cannot load installation screen.\n' >&2; exit 1; }
 atlas_init

@@ -25,7 +25,7 @@ LOG="$BASE/update.log"
 STATUS="$BASE/update-status.json"
 VERSION_FILE="$BASE/version"
 LOCK="/var/lock/ragnar-update.lock"
-ui_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ui_dir="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The installer replaces this very script while an update runs, and a
 # shell reading a file that changes under it can skip or garble lines.
