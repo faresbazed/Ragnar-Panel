@@ -26,6 +26,7 @@ cp "$repo/uninstall.sh" "$box/test/"
 cp "$repo/core/install-state.sh" "$box/test/core/"
 chroot "$box" /usr/bin/env -i PATH=/mock:/usr/bin /bin/bash -eu -s <<'TEST'
 export RAGNAR_STATE_DIR=/var/lib/ragnar-panel
+export TERM=xterm-256color
 state=$RAGNAR_STATE_DIR
 base=/etc/ragnar
 source /test/core/install-state.sh
@@ -62,9 +63,11 @@ setup() {
     touch "$base/core/ragnar.py"
     ragnar_state_init
 }
-run y
+run y > /idle
+grep -Fq 'No Ragnar installation found; nothing changed.' /idle
 setup
-reject y   # An empty registry cannot establish ownership.
+reject y 2>/error   # An empty registry cannot establish ownership.
+grep -Eq 'FAILED +Empty file registry; nothing changed' /error
 ragnar_backup_file /etc/fixture-panel-file
 mv "$state/registered" "$state/missing"
 reject y
@@ -72,7 +75,13 @@ mv "$state/missing" "$state/registered"
 mv "$base/core/install-state.sh" "$base/core/missing"
 reject y
 mv "$base/core/missing" "$base/core/install-state.sh"
-run n
+for answer in '' n Y; do
+    run "$answer" >/plan
+    grep -Fq 'RAGNAR / SIGNAL ATLAS' /plan
+    grep -Fq '01 / REMOVAL PLAN' /plan
+    grep -Eq 'CANCELLED +Nothing changed' /plan
+    if grep -Fq '02 / DISCONNECT' /plan || grep -q $'\033' /plan; then exit 1; fi
+done
 [ ! -e /calls ]
 
 units=/etc/systemd/system
@@ -120,7 +129,13 @@ printf 'root:x:0:0::/:\nsystem:x:99:99::/:\nsample:x:2001:2001::/:\n1:x:2002:200
 
 # Retry after a destination conflict, then a systemd failure.
 rm /usr/local/bin/menu; mkdir /usr/local/bin/menu
-reject $'y\nn'
+reject $'y\nn' > /incomplete 2>&1
+grep -Fq '03 / LINUX ACCOUNTS' /incomplete
+grep -Fq '    - sample' /incomplete
+grep -Fq 'Keep Linux accounts.' /incomplete
+grep -Fq '04 / RESTORE HOST' /incomplete
+grep -Fq 'Backups kept at' /incomplete
+if grep -Fq '05 / REMOVAL RECEIPT' /incomplete; then exit 1; fi
 [ -d /usr/local/bin/menu ]
 [ -f "$state/original$units/xray.service" ]
 rmdir /usr/local/bin/menu
@@ -130,7 +145,10 @@ reject $'y\nn'
 [ -f "$state/original/etc/iptables/rules.v4" ]
 ! grep '^userdel ' /calls || exit 1
 rm /fail-start
-run $'y\ny'
+run $'y\ny' >/receipt
+grep -Fq '05 / REMOVAL RECEIPT' /receipt
+grep -Eq 'COMPLETE +Ragnar Panel removed' /receipt
+grep -Fq 'Deletion selected for eligible listed Linux accounts.' /receipt
 [ ! -e "$base" ]
 [ ! -d "$state/registered" ]
 [ -f "$state/admin-note" ]
@@ -168,7 +186,11 @@ ragnar_mark_installed sing-box
 ragnar_backup_file "$sd/server.pub"; echo new > "$sd/server.pub"
 ragnar_backup_file "$sd/server.key"; echo changed > "$sd/server.key"
 touch /usr/local/bin/xray
-run y
+echo '{"users":{"keepme":{}}}' > "$base/db/ssh.json"
+echo 'keepme:x:2999:2999::/:' >> /etc/passwd
+run y >/receipt  # EOF at the account prompt keeps the account.
+grep -Eq 'ACCOUNTS +Listed Linux accounts kept' /receipt
+grep -q '^keepme:' /etc/passwd
 [ ! -e /usr/local/go-1.22 ]
 [ ! -e "$sd/server.pub" ]
 [ "$(cat "$sd/server.key")" = new ]
@@ -194,4 +216,27 @@ grep -Fqx 'userdel sing-box' /calls
 grep -Fqx 'groupdel sing-box' /calls
 echo 'Isolated uninstall checks passed'
 TEST
+
+# Render the real confirmation on a PTY; even a regression can only touch
+# the disposable root and mock commands. The earlier checks removed its state.
+mkdir -p "$box"/{etc/ragnar/core,var/lib/ragnar-panel/{registered,original,services}}
+chmod 700 "$box/var/lib/ragnar-panel"
+touch "$box/etc/ragnar/core/ragnar.py" "$box/var/lib/ragnar-panel/registered/fixture"
+cp "$repo/core/install-state.sh" "$box/etc/ragnar/core/"
+preview() {
+    local cols=$1; shift
+    printf 'n\n' | env -i PATH=/usr/sbin:/usr/bin:/bin TERM=xterm-256color \
+        root="$box" cols="$cols" "$@" script -qec \
+        'stty cols "$cols"; exec chroot "$root" /usr/bin/env PATH=/mock:/usr/bin /bin/bash /test/uninstall.sh' \
+        /dev/null | tr -d '\r'
+}
+preview 80 > "$box/wide"
+grep -Fq $'\033[38;2;148;226;200m' "$box/wide"
+grep -Fq 'Continue? [y/N]' "$box/wide"
+preview 32 NO_COLOR=1 > "$box/narrow"
+grep -qx '  WARNING' "$box/narrow"
+grep -q '^    Active panel' "$box/narrow"
+grep -q 'CANCELLED' "$box/narrow"
+if grep -q $'\033' "$box/narrow"; then exit 1; fi
+echo 'Uninstall terminal checks passed'
 SANDBOX

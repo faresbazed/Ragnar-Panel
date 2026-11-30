@@ -6,7 +6,41 @@ set -u
 BASE="/etc/ragnar"
 RAGNAR_STATE_DIR="${RAGNAR_STATE_DIR:-/var/lib/ragnar-panel}"
 STATE_DIR="$RAGNAR_STATE_DIR"
-die() { echo "Uninstall stopped: $*" >&2; exit 1; }
+# Keep the screen available even if the panel files are missing or removed.
+width=${COLUMNS:-}
+if [[ -t 1 && -z $width ]]; then
+    # Keep the output terminal available inside the command substitution.
+    { size=$(stty size <&3 2>/dev/null) || size=; } 3>&1
+    width=${size##* }
+fi
+[[ $width =~ ^[1-9][0-9]{1,2}$ ]] || width=72
+(( width <= 72 )) || width=72
+badge= mint= ivory= muted= amber= red= reset=
+if [[ -t 1 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
+    mint=$'\033[38;2;148;226;200m'; ivory=$'\033[38;2;243;241;223m'
+    badge=$'\033[48;2;17;26;32m'${mint}; muted=$'\033[38;2;154;174;181m'
+    amber=$'\033[38;2;244;190;105m'; red=$'\033[38;2;255;141;130m'; reset=$'\033[0m'
+fi
+section() { printf '\n%s  %s / %s%s%s\n' "$mint" "$1" "$ivory" "$2" "$reset"; }
+detail() {
+    local label=$1 color=$2 body=$3 indent
+    if [[ ! -t 1 ]]; then
+        printf '  %-9s  %s\n' "$label" "$body"
+        return
+    fi
+    if (( width < 56 )); then
+        printf '  %s%s%s\n    ' "$color" "$label" "$reset"
+        indent='    '
+    else
+        printf '  %s%-9s%s  ' "$color" "$label" "$reset"
+        indent='             '
+    fi
+    printf '%s\n' "$body" | fold -s -w "$((width - ${#indent}))" | sed "2,\$s/^/$indent/"
+}
+printf -v rule '%*s' "$((width - 2))" ''
+printf '\n  %s RAGNAR / SIGNAL ATLAS %s\n  %sUninstall Ragnar Panel%s\n  %s%s%s\n' \
+    "$badge" "$reset" "$ivory" "$reset" "$muted" "${rule// /-}" "$reset"
+die() { detail FAILED "$red" "$*" >&2; exit 1; }
 registered() { [ -f "$STATE_DIR/registered$1" ] && [ ! -L "$STATE_DIR/registered$1" ]; }
 installed_by_ragnar() { [ -f "$STATE_DIR/installed/$1" ] && [ ! -L "$STATE_DIR/installed/$1" ]; }
 # The sister panel (/etc/vps-panel) reuses Xray, sing-box and cloudflared, so
@@ -16,9 +50,9 @@ sister_panel_present() {
     [ -d /etc/vps-panel ] && find /etc/vps-panel -mindepth 1 -maxdepth 1 ! -name slowdns | grep -q .
 }
 
-[ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
+[ "$(id -u)" = 0 ] || die "Run as root."
 if [ ! -e "$BASE" ] && [ ! -e "$STATE_DIR/registered" ]; then
-    echo "No Ragnar installation found; nothing changed."
+    detail IDLE "$muted" "No Ragnar installation found; nothing changed."
     exit 0
 fi
 [ -f "$BASE/core/ragnar.py" ] || die "Missing panel files; nothing changed."
@@ -34,10 +68,20 @@ for dir in registered original services; do
 done
 [ ! -L "$STATE_DIR/installed" ] || die "Invalid component records; nothing changed."
 [ -n "$(find "$STATE_DIR/registered" -type f -print -quit)" ] || die "Empty file registry; nothing changed."
-echo "This removes Ragnar Panel services, configs and firewall rules."
+section 01 "REMOVAL PLAN"
+detail REMOVE "$ivory" "Panel services, configs, firewall rules and the panel database."
+detail RESTORE "$ivory" "Files and service states saved by the installer."
+detail ACCOUNTS "$ivory" "Panel SSH accounts have a separate deletion prompt."
+detail WARNING "$amber" "Active panel connections may drop."
 a=""
 read -rp "Continue? [y/N] " a || true
-[ "$a" = y ] || exit 0
+if [ "$a" != y ]; then
+    detail CANCELLED "$muted" "Nothing changed."
+    exit 0
+fi
+
+section 02 "DISCONNECT"
+detail SERVICES "$muted" "Stopping panel-managed services."
 
 # HAProxy is the front door, so stop it before its backends. Do not change
 # enablement yet: the pre-install state is restored after the files/units.
@@ -74,6 +118,7 @@ fi
 # Remove only firewall rules carrying Ragnar's ownership comments. Untagged
 # rules are left alone because they may be shared with another panel or host
 # firewall. This covers both new-panel NAT/UFW rules and the SlowDNS rules.
+detail NETWORK "$muted" "Removing panel firewall rules and recorded allowances."
 delete_rule() {
     local binary="$1" table="$2" chain="$3"; shift 3
     command -v "$binary" >/dev/null 2>&1 || return 0
@@ -206,8 +251,9 @@ if path.is_file():
     replace_lines(path, old, new)
 PY
 
+section 03 "LINUX ACCOUNTS"
+accounts_result="No panel SSH account list found."
 if [ -f "$BASE/db/ssh.json" ]; then
-    echo "Panel SSH users:"
     users=$(python3 - "$BASE/db/ssh.json" <<'PY'
 import json, re, sys
 with open(sys.argv[1]) as f:
@@ -217,10 +263,18 @@ if not isinstance(users, dict) or not all(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.
 print('\n'.join(users))
 PY
     ) || die "Cannot read SSH accounts; panel data retained."
-    printf '%s\n' "$users"
+    detail LIST "$ivory" "SSH users in the panel database:"
+    if [ -n "$users" ]; then
+        while IFS= read -r name; do printf '    - %s\n' "$name"; done <<< "$users"
+    else
+        printf '    (none)\n'
+    fi
+    detail DEFAULT "$mint" "Keep Linux accounts. The panel database will still be removed."
+    detail WARNING "$amber" "Deleting eligible accounts ends their sessions and removes their home directories."
     b=""
     read -rp "Delete these Linux accounts too? [y/N] " b || true
     if [ "$b" = y ]; then
+        accounts_result="Deletion selected for eligible listed Linux accounts."
         # userdel refuses accounts with live sessions, so end them first.
         local_uid() {
             # Force string comparison even when both names look numeric.
@@ -237,9 +291,15 @@ PY
             done
             [ -z "$(local_uid "$u")" ] || die "Could not delete Linux account $u; panel data retained."
         done <<< "$users"
+    else
+        accounts_result="Listed Linux accounts kept."
     fi
+else
+    detail SKIP "$muted" "$accounts_result"
 fi
 
+section 04 "RESTORE HOST"
+detail FILES "$muted" "Restoring recorded files and cleaning up owned components."
 if sister_panel_present; then
     # Restore pre-existing SlowDNS files; don't delete a shared key or binary
     # just because the other panel started using it after this installation.
@@ -278,7 +338,7 @@ if ! sister_panel_present; then
         # Installing the binary does not establish ownership of a tunnel
         # configured separately by the administrator.
         if [ -e /etc/systemd/system/cloudflared.service ] || [ -L /etc/systemd/system/cloudflared.service ]; then
-            echo "Leaving cloudflared installed for the remaining tunnel service."
+            detail KEPT "$mint" "Leaving cloudflared installed for the remaining tunnel service."
         else
             dpkg --purge cloudflared || die "Cannot purge cloudflared; state retained."
             rmdir /etc/cloudflared 2>/dev/null || true
@@ -295,6 +355,7 @@ for unit in "${managed_units[@]}"; do
         [ -L "$link" ] && [ ! -e "$link" ] && rm -f "$link"
     done
 done
+detail SERVICES "$muted" "Reloading units and restoring recorded service states."
 systemctl daemon-reload || die "Cannot reload systemd; state retained."
 for unit in "${managed_units[@]}"; do
     systemctl reset-failed "$unit" 2>/dev/null || true
@@ -308,20 +369,22 @@ restore_failed=0
 for unit in haproxy dropbear vnstat masterdnsvpn netfilter-persistent "${managed_units[@]}"; do
     svc=${unit%.service}
     [ -f "$STATE_DIR/services/$svc" ] || continue
-    ragnar_restore_service_state "$svc" || { echo "Could not restore $svc" >&2; restore_failed=1; }
+    ragnar_restore_service_state "$svc" || { detail FAILED "$red" "Could not restore $svc" >&2; restore_failed=1; }
 done
 [ "$restore_failed" = 0 ] || die "Service restoration incomplete. Backups kept at $STATE_DIR; correct the error and retry."
 
 rm -rf -- "$BASE" || die "Cannot remove panel files; backups kept at $STATE_DIR."
 rm -rf -- "$STATE_DIR"/{registered,original,services,installed} || die "Cannot remove installer records."
 rm -f -- "$STATE_DIR"/{nat-interface,udp-custom-before,ufw-added,shells-added,hosts-added} || die "Cannot remove installer records."
-rmdir -- "$STATE_DIR" 2>/dev/null || echo "Additional files left in $STATE_DIR."
+rmdir -- "$STATE_DIR" 2>/dev/null || detail KEPT "$mint" "Additional files left in $STATE_DIR."
 rm -rf /tmp/ragnar-update.* /tmp/ragnar-update-self.*.sh
 rm -f /tmp/ragnar-certbot.log /tmp/ragnar-slowdns-build.log /var/lock/ragnar-update.lock
 rmdir /etc/vps-panel/slowdns /etc/vps-panel 2>/dev/null || true
 # Created empty by the installer / cloudflared even when nothing else was kept.
 rmdir /usr/local/etc/xray /usr/local/etc/cloudflared 2>/dev/null || true
-echo "Ragnar Panel removed; pre-existing managed files and service states were restored where recorded."
-echo "Required system packages, components that existed before Ragnar, and any shared"
-echo "/etc/vps-panel SlowDNS state still used by the sister panel were left in place."
-echo "Bye - @farisbazed / https://t.me/ragnaresim"
+section 05 "REMOVAL RECEIPT"
+detail COMPLETE "$mint" "Ragnar Panel removed."
+detail RESTORED "$ivory" "Pre-existing managed files and service states, where recorded."
+detail ACCOUNTS "$ivory" "$accounts_result"
+detail KEPT "$ivory" "Required system packages, pre-existing components and SlowDNS state still used by the sister panel."
+printf '\n  %s@farisbazed / https://t.me/ragnaresim%s\n' "$muted" "$reset"
