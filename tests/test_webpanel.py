@@ -175,6 +175,23 @@ for i, name in enumerate(("O'Brien", "x');alert(1);//", 'quotes"<&>\\\\end')):
         self.assertIn('name="uuid"', xray_page)
         self.assertIn("Auto-generated if blank", xray_page)
 
+    def test_nested_pages_keep_their_active_section_and_form_labels(self):
+        op = self.opener()
+        self.login(op)
+        for kind, name in (('ssh', 'webuser'), ('xray', 'xuser'), ('zivpn', 'zuser')):
+            paths = ['/' + kind, f'/{kind}/edit?u={name}']
+            if kind == 'ssh':
+                paths.append('/ssh/info?u=' + name)
+            if kind == 'xray':
+                paths.append('/xray/links?u=' + name)
+            for path in paths:
+                with self.subTest(path=path):
+                    page = op.open(BASE_URL + path).read().decode()
+                    self.assertIn(f'<a href="/{kind}" class="nav-link on" aria-current="page">', page)
+                    self.assertEqual(page.count('aria-current="page"'), 1)
+                    for label in re.findall(r'<label for="([^"]+)"', page):
+                        self.assertRegex(page, rf'<(?:input|select) id="{re.escape(label)}"')
+
     def test_delete_confirm_escaping(self):
         class DeleteButtons(HTMLParser):
             def __init__(self):
@@ -391,7 +408,7 @@ with patch.object(checker, 'run', return_value=''), patch.object(ragnar, 'apply_
         with self.subTest(action="quota edit"):
             page = op.open(BASE_URL + "/xray/edit?u=web-overquota").read().decode()
             default = re.search(r'<option value="([^"]+)" selected>',
-                                page.split('<select name="enabled">')[1]).group(1)
+                                page.split('name="enabled">')[1]).group(1)
             op.open(BASE_URL + "/xray/edit", data=urllib.parse.urlencode(
                 {"csrf": csrf, "user": "web-overquota", "quota": "3",
                  "enabled": default}).encode())

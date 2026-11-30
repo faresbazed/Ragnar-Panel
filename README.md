@@ -202,7 +202,7 @@ conntrack headroom, `LimitNOFILE` everywhere.
   sockets belong to the root listener); this also captures SlowDNS sessions
   after DNSTT forwards them into the SSH backend
 
-### Web panel (3x-ui style)
+### Web panel (Signal Atlas)
 - Choose a panel layout (**Classic**, **Sidebar**, **Bento**, or **Console**)
   and a color theme (**Dark**, **Light**, **Orchid**, **Evergreen**, **Cobalt**,
   or **Parchment**) independently from the sign-in card or panel header. Both
