@@ -11,12 +11,15 @@
 #   RAGNAR_DOMAIN=vpn.example.com RAGNAR_NS=ns.example.com sudo -E bash install.sh
 # =====================================================================
 set -u
-PANEL="Ragnar VPS Management Panel"
-SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="/etc/ragnar"
-log()  { echo -e "\033[96m[RAGNAR]\033[0m $*"; }
-warn() { echo -e "\033[93m[RAGNAR]\033[0m $*"; }
-die()  { echo -e "\033[91m[RAGNAR] $*\033[0m"; exit 1; }
+. "$SRC/core/lifecycle-ui.sh" || { printf '[FAIL] Cannot load installation screen.\n' >&2; exit 1; }
+atlas_init
+atlas_header "PANEL SETUP"
+atlas_stage 01 "Preflight"
+log()  { atlas_event INFO "$*"; }
+warn() { atlas_event WARN "$*"; }
+die()  { atlas_event FAIL "$*"; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "Run as root: sudo bash install.sh"
 LOCK=/var/lock/ragnar-update.lock
@@ -28,7 +31,7 @@ else
     exec 9>"$LOCK" || die "Cannot open install lock"
     flock -n 9 || die "Another install or update is already running"
 fi
-code_files=(core/{ragnar.py,checker.py,wsproxy.py,install-state.sh,panel-state.py,watchdog.sh,slowdns-setup.sh,update.sh,terminal-theme.sh}
+code_files=(core/{ragnar.py,checker.py,wsproxy.py,install-state.sh,panel-state.py,watchdog.sh,slowdns-setup.sh,update.sh,terminal-theme.sh,lifecycle-ui.sh}
             menu.sh uninstall.sh web/webpanel.py)
 for file in "${code_files[@]}" core/cert-deploy.sh configs/{99-ragnar-tuning.conf,haproxy.cfg}; do
     [ -s "$SRC/$file" ] || die "Incomplete release: missing $file"
@@ -39,6 +42,11 @@ for path in core/ragnar.py settings.json web.json version domain host db certs s
     if [ -e "$BASE/$path" ] || [ -L "$BASE/$path" ]; then IS_UPDATE=1; break; fi
 done
 LEGACY_SLOWDNS=/etc/vps-panel/slowdns
+if [ "$IS_UPDATE" = 1 ]; then
+    atlas_field "Operation" "Reinstall / preserve existing state"
+else
+    atlas_field "Operation" "Fresh installation"
+fi
 if [ "$IS_UPDATE" = 1 ] || [ -d "$LEGACY_SLOWDNS" ]; then
     RAGNAR_DIR="$BASE" python3 "$SRC/core/panel-state.py" validate "$LEGACY_SLOWDNS" ||
         die "Cannot safely upgrade existing panel state; no install changes made"
@@ -86,6 +94,7 @@ done
 # ---------------------------------------------------------------------
 # Questions (never prompt interactively during an in-place update)
 # ---------------------------------------------------------------------
+atlas_stage 02 "Host identity"
 DOMAIN="${RAGNAR_DOMAIN:-}"
 NS="${RAGNAR_NS:-}"
 if [ "$IS_UPDATE" = 1 ]; then
@@ -100,20 +109,25 @@ if [ "$IS_UPDATE" = 1 ]; then
     fi
 else
     if [ -z "$DOMAIN" ] && [ -t 0 ]; then
-        read -rp "Domain pointed at this VPS (blank = use IP, self-signed cert): " DOMAIN
+        printf '    Use a domain pointed at this VPS, or press Enter\n    to use its IP with a self-signed certificate.\n' >&2
+        read -rp "    Domain > " DOMAIN
     fi
     if [ -z "$NS" ] && [ -t 0 ]; then
-        read -rp "SlowDNS nameserver (e.g. ns.yourdomain.com, blank = skip SlowDNS NS): " NS
+        printf '    Example: ns.yourdomain.com. Press Enter to skip.\n' >&2
+        read -rp "    SlowDNS nameserver > " NS
     fi
 fi
 
 PUBIP=$(curl -s4 --max-time 8 https://api.ipify.org || hostname -I | awk '{print $1}')
 HOST_FOR_LINKS="${DOMAIN:-$PUBIP}"
-log "Installing $PANEL for host $HOST_FOR_LINKS (IP $PUBIP)"
+atlas_field "Panel host" "${HOST_FOR_LINKS:-unknown}"
+atlas_field "Detected IP" "${PUBIP:-unknown}"
+atlas_field "Nameserver" "${NS:-not specified}"
 
 # ---------------------------------------------------------------------
 # Packages + tuning
 # ---------------------------------------------------------------------
+atlas_stage 03 "System packages & tuning"
 export DEBIAN_FRONTEND=noninteractive
 # Silence "sudo: unable to resolve host" on hosts without a hosts entry.
 if ! grep -q " $(hostname)" /etc/hosts 2>/dev/null; then
@@ -214,6 +228,7 @@ RAGNAR_DIR="$BASE" python3 "$BASE/core/panel-state.py" configure "$DOMAIN" "$NS"
     die "Cannot update panel settings"
 
 # ---------------------------------------------------------------------
+atlas_stage 04 "Certificates & ingress"
 # Certificates (refresh from Let's Encrypt before preserving local certs)
 # ---------------------------------------------------------------------
 if [ -n "$DOMAIN" ] && [ -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && \
@@ -370,6 +385,7 @@ systemctl restart haproxy
 # ---------------------------------------------------------------------
 # Xray (VLESS / VMESS / Trojan / SSWS over WS) + sing-box (AnyTLS)
 # ---------------------------------------------------------------------
+atlas_stage 05 "Transport services"
 if ! command -v xray >/dev/null; then
     # Uninstall deletes the upstream Xray paths, so only claim a clean install.
     xray_fresh=1
@@ -610,6 +626,7 @@ fi
 # ---------------------------------------------------------------------
 # Limit checker + watchdog timers (every minute)
 # ---------------------------------------------------------------------
+atlas_stage 06 "Firewall & activation"
 ragnar_backup_file /etc/systemd/system/ragnar-check.service || die "Cannot preserve existing checker service"
 cat > /etc/systemd/system/ragnar-check.service <<'EOF'
 [Unit]
@@ -740,28 +757,24 @@ if [ "$MANAGED_UPDATE" = 0 ]; then
     fi
 fi
 
-cat <<EOF
+atlas_rule
+atlas_event DONE "Panel setup finished. Review any warnings above."
+atlas_stage 07 "Open your panel"
+atlas_field "Terminal" "menu  (or: ragnar)"
+atlas_field "Web / HTTPS" "$(atlas_panel_url "$DOMAIN" "$PUBIP")"
+atlas_field "Access" "Via HAProxy on 443; no public port 2053 needed"
+atlas_field "Login" "See the web login message above"
+atlas_field "Reset login" "Menu > Web panel > Reset admin password"
 
-=====================================================================
-  $PANEL installed.
-  Open the panel with:      menu        (or: ragnar)
-  Web panel (HTTPS)   :     https://<your-domain>/panel
-                            (served through HAProxy on 443, so it works
-                            even where the provider firewalls port 2053;
-                            login printed above by --init; reset any
-                            time from menu > WEB PANEL > RESET ADMIN
-                            PASSWORD)
-
-  Ports
-    22/tcp    SSH direct          109/tcp  Dropbear
-    80/tcp    WS  (all protocols + SSH-WS, routed by path)
-    443/tcp   WSS / SSH-SSL / AnyTLS-SNI (HAProxy front door)
-    53        SlowDNS (DNSTT -> SSH)
-    5667/udp  ZIVPN (+ 6000-19999/udp redirected)
-    36712/udp UDP Custom (+ 20000-65535/udp redirected), badvpn-udpgw 7300
-    8446/tcp  AnyTLS fallback
-
-  Telegram : @farisbazed
-  Channel  : https://t.me/ragnaresim
-=====================================================================
-EOF
+atlas_stage 08 "Connection map"
+atlas_field "22, 109/tcp" "SSH direct / Dropbear"
+atlas_field "80/tcp" "WebSocket and SSH-WS by path"
+atlas_field "443/tcp" "WSS, SSH-SSL and AnyTLS by SNI"
+atlas_field "53" "SlowDNS to SSH"
+atlas_field "5667/udp" "ZIVPN / redirects 6000-19999/udp"
+atlas_field "36712/udp" "UDP Custom / redirects 20000-65535/udp"
+atlas_field "7300" "BadVPN UDP gateway (loopback)"
+atlas_field "8446/tcp" "AnyTLS fallback"
+atlas_rule
+atlas_field "Telegram" "@farisbazed"
+atlas_field "Channel" "https://t.me/ragnaresim"
