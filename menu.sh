@@ -48,6 +48,7 @@ ui_box_row() {
 }
 ui_prompt_prefix() {
     case "${LAYOUT:-classic}" in
+        atlas) printf '  %s%s›%s ' "$C" "$B" "$N" ;;
         boxed) printf '  %s╰─%s›%s ' "$DIM" "$C" "$N" ;;
         compact) printf '  %s»%s ' "$C" "$N" ;;
         ledger) printf '  %s[>]%s ' "$C" "$N" ;;
@@ -86,6 +87,11 @@ paragraph() {
 section() {
     local title=$1 rule='' span
     case "${LAYOUT:-classic}" in
+        atlas)
+            atlas_flush
+            UI_SECTION=$((${UI_SECTION:-0} + 1))
+            ui_repeat rule "$((UI_COLS - ${#title} - 9))" '─'
+            printf '\n  %s%02d%s %s/%s %s%s%s  %s%s%s\n' "$BADGE" "$UI_SECTION" "$N" "$C" "$N" "$B" "$title" "$N" "$DIM" "$rule" "$N" ;;
         boxed)
             ui_box_close
             span=$((UI_COLS - ${#title} - 5))
@@ -114,6 +120,28 @@ section() {
             printf '\n' ;;
     esac
 }
+atlas_masthead() {
+    local -a lines=('RAGNAR / SIGNAL ATLAS' "$1" "NODE · $2") ink=("$C$B" "$B" "$DIM")
+    local -a contour=('     ╭──────╮   ╭────' ' ────╯  ╭───╯╭──╯    ' ' ───────╯   ╰╯       ')
+    (( UI_COLS >= 60 )) || contour=('╭───╮' '╯ ╭─╯' '──╯  ')
+    local i pad
+    for i in 0 1 2; do
+        if (( 2 + ${#lines[i]} <= UI_COLS )); then
+            if (( i == 0 )); then
+                printf '  %sRAGNAR%s %s/ SIGNAL ATLAS%s' "$BADGE" "$N" "$C" "$N"
+            else
+                printf '  %s%s%s' "${ink[i]}" "${lines[i]}" "$N"
+            fi
+            pad=$((UI_COLS - 4 - ${#lines[i]} - ${#contour[i]}))
+            if (( pad >= 2 )); then
+                printf '%*s%s%s%s' "$pad" '' "$DIM" "${contour[i]}" "$N"
+            fi
+            printf '\n'
+        else
+            paragraph "${lines[i]}" "${ink[i]}"
+        fi
+    done
+}
 masthead() {
     local title=$1 host=$2 brand='VPS CONSOLE' rule='' inner gap
     UI_COLS=$(term_width)
@@ -121,6 +149,7 @@ masthead() {
     printf '%s' "$CANVAS"
     clear_screen
     case "${LAYOUT:-classic}" in
+        atlas) UI_SECTION=0; atlas_masthead "$title" "$host" ;;
         boxed)
             inner=$((UI_COLS - 4))
             ui_repeat rule "$((UI_COLS - 2))" '─'
@@ -222,6 +251,9 @@ kv() {
 ui_fact_display() {
     local val=$1
     case "${LAYOUT:-classic}:$val" in
+        atlas:Online) printf '● Online' ;;
+        atlas:Offline) printf '○ Offline' ;;
+        'atlas:No tunnel') printf '◌ No tunnel' ;;
         compact:Online) printf '● Online' ;;
         compact:Offline) printf '○ Offline' ;;
         'compact:No tunnel') printf '◌ No tunnel' ;;
@@ -298,11 +330,46 @@ facts() {
         fi
     done
 }
+# Dashboard entries share the submenu key renderer, paired when both fit.
+# The pending first cell is local to main_menu via Bash's dynamic scope.
+atlas_flush() {
+    [[ -n ${atlas_pending:-} ]] || return 0
+    printf '%s\n' "$atlas_pending"
+    atlas_pending=''
+}
+atlas_option() {
+    local key=$1 label=$2 detail=$3 ink=$4 sign='›' row width
+    case "$key" in 0|x) sign='‹'; ink=$DIM ;; esac
+    [[ ${5:-} != warn ]] || sign='!'
+    printf -v row '  %s%s%2s %s%s  %s' "$ink" "$B" "$key" "$sign" "$N" "$label"
+    width=$((8 + ${#label}))
+    if [[ ${atlas_grid:-0} == 1 ]] && (( width <= UI_COLS / 2 )); then
+        if [[ -n ${atlas_pending:-} ]]; then
+            printf '%s%*s%s\n' "$atlas_pending" "$((UI_COLS / 2 - atlas_used))" '' "$row"
+            atlas_pending=''
+        else
+            atlas_pending=$row; atlas_used=$width
+        fi
+        return
+    fi
+    atlas_flush
+    if (( width > UI_COLS )); then
+        printf '  %s%s%2s %s%s\n' "$ink" "$B" "$key" "$sign" "$N"
+        paragraph "$label" "" 4
+    else
+        printf '%s' "$row"
+        if [[ -n $detail ]] && (( UI_COLS >= 68 && width < 36 && 36 + ${#detail} <= UI_COLS )); then
+            printf '%*s%s%s%s' "$((36 - width))" '' "$DIM" "$detail" "$N"
+        fi
+        printf '\n'
+    fi
+}
 opt() {
     local key=$1 label=$2 detail=${3:-} ink=$C
     local inner kstr kvis dots dotstr row
     [[ ${4:-} != warn ]] || ink=$Y
     case "${LAYOUT:-classic}" in
+        atlas) atlas_option "$key" "$label" "$detail" "$ink" "${4:-}"; return ;;
         boxed)
             case "$key" in
                 0|x)
@@ -621,6 +688,52 @@ compact_menu_pair() {
     printf '%s%*s   %s\n' "$lstr" "$pad" '' "$rstr"
 }
 
+atlas_readouts() {
+    local -a data=("$@")
+    local cols=4 cell i row field text max=0 color pad
+    for text in "${data[@]}"; do (( ${#text} <= max )) || max=${#text}; done
+    while (( cols > 1 && UI_COLS / cols < max + 6 )); do cols=$((cols / 2)); done
+    cell=$((UI_COLS / cols))
+    if (( max + 4 > cell )); then
+        while (( $# )); do kv "$1" "$2"; shift 2; done
+        return
+    fi
+    for ((row=0; row<${#data[@]}; row+=2*cols)); do
+        for field in 1 0; do
+            color=$DIM; (( field )) && color=$B
+            for ((i=row+field; i<row+2*cols && i<${#data[@]}; i+=2)); do
+                text=${data[i]}
+                printf '  %s│%s %s%s%s' "$C" "$N" "$color" "$text" "$N"
+                if (( i+2 < row+2*cols && i+2 < ${#data[@]} )); then
+                    pad=$((cell - 4 - ${#text}))
+                    printf '%*s' "$pad" ''
+                fi
+            done
+            printf '\n'
+        done
+    done
+}
+
+atlas_services() {
+    local -a services=("$@")
+    local state i names count color
+    for state in Offline 'No tunnel' Online; do
+        names=''; count=0
+        for ((i=0; i<${#services[@]}; i+=2)); do
+            [[ ${services[i+1]} == "$state" ]] || continue
+            names="${names:+$names · }${services[i]}"; count=$((count+1))
+        done
+        (( count )) || continue
+        case $state in Offline) color=$R ;; Online) color=$G ;; *) color=$Y ;; esac
+        if (( 7 + ${#state} + ${#count} + ${#names} <= UI_COLS )); then
+            printf '  %s%s (%s)%s  %s\n' "$color$B" "$state" "$count" "$N" "$names"
+        else
+            paragraph "$state ($count)" "$color$B"
+            paragraph "$names" '' 4
+        fi
+    done
+}
+
 print_header() {
     local ip isp os up cpu ram disk now
     read_host_stats
@@ -672,32 +785,47 @@ PY
         return 0
     fi
 
-    section "HOST"
+    if [[ $LAYOUT == atlas ]]; then
+        section "SIGNAL READOUT"
+        atlas_readouts "Accounts" "${s_total:-0}" "Online" "${s_online:-0}" \
+                       "Today" "${bw_today:-n/a}" "Month" "${bw_month:-n/a}"
+        [[ -z ${bw_src:-} ]] || paragraph "Transfer source: $bw_src" "$DIM"
+        facts "SSH" "${s_ssh:-0}" "VLESS" "${s_vless:-0}" "VMess" "${s_vmess:-0}" \
+              "Trojan" "${s_trojan:-0}" "SSWS" "${s_ssws:-0}" "ZIVPN" "${s_zivpn:-0}"
+        section "NODE PROFILE"
+    else
+        section "HOST"
+    fi
     facts "Provider" "${isp:-Unknown}" "OS" "${os:-Linux}" \
           "Uptime" "${up:-n/a}" "Time" "$now"
-    section "RESOURCES"
+    [[ $LAYOUT == atlas ]] || section "RESOURCES"
     resource_meter "CPU" "${cpu:-n/a}"
     resource_meter "Memory" "${ram:-n/a}"
     resource_meter "Disk" "${disk:-n/a}"
-    section "TRANSFER"
-    facts "Today" "${bw_today:-n/a}" "Month" "${bw_month:-n/a}"
-    [[ -z ${bw_src:-} ]] || paragraph "Source: $bw_src" "$DIM"
-    section "ACCOUNTS"
-    facts "Total" "${s_total:-0}" "Online" "${s_online:-0}" "SSH" "${s_ssh:-0}" \
-          "VLESS" "${s_vless:-0}" "VMess" "${s_vmess:-0}" "Trojan" "${s_trojan:-0}" \
-          "SSWS" "${s_ssws:-0}" "ZIVPN" "${s_zivpn:-0}"
+    if [[ $LAYOUT != atlas ]]; then
+        section "TRANSFER"
+        facts "Today" "${bw_today:-n/a}" "Month" "${bw_month:-n/a}"
+        [[ -z ${bw_src:-} ]] || paragraph "Source: $bw_src" "$DIM"
+        section "ACCOUNTS"
+        facts "Total" "${s_total:-0}" "Online" "${s_online:-0}" "SSH" "${s_ssh:-0}" \
+              "VLESS" "${s_vless:-0}" "VMess" "${s_vmess:-0}" "Trojan" "${s_trojan:-0}" \
+              "SSWS" "${s_ssws:-0}" "ZIVPN" "${s_zivpn:-0}"
+    fi
     section "SERVICES"
-    facts "Xray" "${svc_map[xray]}" "HAProxy" "${svc_map[haproxy]}" \
+    local -a services=("Xray" "${svc_map[xray]}" "HAProxy" "${svc_map[haproxy]}" \
           "Dropbear" "${svc_map[dropbear]}" "sing-box" "${svc_map[sing-box]}" \
           "UDP Custom" "${svc_map[udp-custom]}" "ZIVPN" "${svc_map[zivpn]}" \
           "SSH WS" "${svc_map[ragnar-wsproxy]}" "WSS / SSL" "${svc_map[haproxy]}" \
           "SlowDNS" "${svc_map[slowdns]}" "BadVPN" "${svc_map[badvpn-udpgw]}" \
           "cloudflared" "${svc_map[cloudflared]}" "Web panel" "${svc_map[ragnar-web]}" \
-          "DNS Router" "${svc_map[dnstm-dnsrouter]:-n/a}" "Slipstream" "${svc_map[dnstm-slip1]:-n/a}"
+          "DNS Router" "${svc_map[dnstm-dnsrouter]:-n/a}" "Slipstream" "${svc_map[dnstm-slip1]:-n/a}")
+    if [[ $LAYOUT == atlas ]]; then atlas_services "${services[@]}"; else facts "${services[@]}"; fi
     ui_box_close
 }
 
 main_menu() {
+    local atlas_pending='' atlas_used=0 atlas_grid=0
+    (( UI_COLS >= 60 )) && atlas_grid=1
     if [[ ${LAYOUT:-classic} == compact ]] && (( UI_COLS >= 72 )); then
         local lw=$(( (UI_COLS - 3) / 2 ))
         compact_menu_pair "$lw" "" "ACCOUNTS & ACCESS" "" "" "SERVICES & MONITORING" ""
@@ -706,6 +834,7 @@ main_menu() {
         compact_menu_pair "$lw" "3" "UDP ZIVPN" "" "7" "Web panel" ""
         compact_menu_pair "$lw" "4" "UDP Custom" "" "8" "Status" ""
         compact_menu_pair "$lw" "" "" "" "9" "Tools" ""
+        compact_menu_pair "$lw" "" "" "" "14" "Slipstream" ""
         printf '\n'
         compact_menu_pair "$lw" "" "SYSTEM" "" "" "" ""
         compact_menu_pair "$lw" "10" "Update panel" "" "12" "Reboot VPS" "warn"
@@ -731,9 +860,11 @@ main_menu() {
     opt 11 "Clear RAM cache" "Drop Linux filesystem caches"
     opt 12 "Reboot VPS" "Restart the whole server" warn
     opt 13 "Uninstall panel" "Restore snapshots and remove Ragnar" warn
+    [[ $LAYOUT != atlas ]] || section "WORKSPACE"
     opt t "Appearance" "Theme and panel layout"
     opt l "Layout" "Choose a terminal design"
     opt x "Exit" "Leave this menu"
+    atlas_flush
     paragraph "@farisbazed · https://t.me/ragnaresim" "$DIM"
 }
 
@@ -814,8 +945,10 @@ ssh_menu() {
         case $c in
             1) ssh_create ;; 2) ssh_list ;; 3) ssh_edit ;;
             4) ssh_del ;; 5) ssh_info ;;
-            6) echo "OpenSSH    : $(server_ip):22/tcp"; echo "Dropbear   : $(server_ip):109/tcp";
-               echo "SSH-WS/SSL : $(server_ip):443/tcp (via HAProxy)"; pause ;;
+            6) page_header "SSH connection details"
+               section "ENDPOINTS"
+               kv "OpenSSH" "$(server_ip):22/tcp"; kv "Dropbear" "$(server_ip):109/tcp"
+               kv "SSH-WS/SSL" "$(server_ip):443/tcp (via HAProxy)"; pause ;;
             7) systemctl --no-pager status ssh dropbear ragnar-wsproxy 2>&1 | sed -n '1,42p'; pause ;;
             0) return ;;
             *) invalid_choice ;;
@@ -828,6 +961,8 @@ ssh_menu() {
 # ---------------------------------------------------------------------
 xray_create() {
     local u d q i custom_uuid
+    page_header "Create Xray account" "One account serves the enabled protocols."
+    section "ACCOUNT PROFILE"
     read -rp "Username        : " u
     read -rp "Duration (days) : " d
     read -rp "Quota GB (0=inf): " q
@@ -845,7 +980,7 @@ xray_links() {
     local u; read -rp "Username: " u || return
     xray_link_browser "$u" route
 }
-xray_info() { local u; read -rp "Username: " u; python3 "$CORE" xray-info "$u"; pause; }
+xray_info() { local u; page_header "Xray account details"; read -rp "Username: " u; python3 "$CORE" xray-info "$u"; pause; }
 xray_copy_one() {
     local u; read -rp "Username: " u || return
     xray_link_browser "$u" protocol
@@ -944,8 +1079,8 @@ xray_link_browser() {
 xray_edit() {
     local u what v
     read -rp "Username to edit: " u
-    page_header "EDIT XRAY ACCOUNT" "Changes apply to this user across the enabled Xray protocols."
-    echo "  Account: ${u:-<not set>}"
+    page_header "Edit Xray account" "Changes apply to this user across the enabled Xray protocols."
+    kv "Account" "${u:-<not set>}"
     section "ACCOUNT SETTINGS"
     opt 1 "Renew / extend expiry" "Add days to the current expiry"
     opt 2 "Set traffic quota" "Enter GB; 0 means unlimited"
@@ -1051,13 +1186,15 @@ zivpn_menu() {
         menu_choice "Select an option:" || return
         c=$MENU_CHOICE
         case $c in
-            1) read -rp "Name: " u; read -rsp "Password: " p; echo; read -rp "Days: " d
+            1) page_header "Create ZIVPN account"; section "CREDENTIALS"
+               read -rp "Name: " u; read -rsp "Password: " p; echo; read -rp "Days: " d
                python3 "$CORE" zivpn-add "$u" "$p" "${d:-30}"; pause ;;
             2) python3 "$CORE" zivpn-list; pause ;;
             3) zivpn_edit ;;
             4) read -rp "Name: " u; python3 "$CORE" zivpn-del "$u"; pause ;;
-            5) echo "Server : $(server_ip):5667 (UDP, range 6000-19999 redirected)"
-               echo "Obfs   : zivpn   -   passwords are per-user, see list"; pause ;;
+            5) page_header "ZIVPN server details"; section "ENDPOINT"
+               kv "Server" "$(server_ip):5667/udp"; kv "Redirect range" "6000–19999"; kv "Obfuscation" "zivpn"
+               paragraph "Passwords are per user; see the account list." "$DIM"; pause ;;
             6) systemctl restart zivpn; echo restarted; pause ;;
             0) return ;;
             *) invalid_choice ;;
@@ -1170,7 +1307,8 @@ except Exception:
 " || echo "   could not check"
                fi
                pause ;;
-            3) echo "Backend: 1) OpenSSH 22   2) Dropbear 109 (lighter handshake)"
+            3) page_header "SlowDNS SSH backend"; section "BACKENDS"
+               opt 1 "OpenSSH :22"; opt 2 "Dropbear :109" "Lighter handshake"; ui_box_close
                read -rp "Choice [1-2]: " b
                if [ "$b" = "2" ]; then t=109; else t=22; fi
                RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$ns" "" "$mtu" "" "$t"
@@ -1204,22 +1342,23 @@ slipstream_menu() {
     local SETUP="$RAGNAR_DIR/core/slipstream-setup.sh"
     [ -f "$SETUP" ] || SETUP="$DIR/core/slipstream-setup.sh"
     while true; do
-        page_header "SLIPSTREAM (QUIC DNS)" "Fast DNS tunnel for Android clients (Hero DNSTT / SlipNet). Runs via dnstm."
+        page_header "Slipstream" "QUIC DNS tunnel for Android clients (Hero DNSTT / SlipNet)."
         local dom router_state slip_state
         dom=$(dnstm tunnel list 2>/dev/null | awk '$1=="slip1"{print $5}')
         router_state=$(systemctl is-active dnstm-dnsrouter 2>/dev/null)
         slip_state=$(systemctl is-active dnstm-slip1 2>/dev/null)
-        echo "Router   : ${router_state:-not installed} (UDP/TCP 53)"
-        echo "Tunnel   : ${slip_state:-not installed} (slip1 -> SOCKS backend)"
-        echo "Domain   : ${dom:-not set}"
+        section "TUNNEL PROFILE"
+        kv "Router" "${router_state:-not installed} (UDP/TCP 53)"
+        kv "Tunnel" "${slip_state:-not installed} (slip1 → SOCKS backend)"
+        kv "Domain" "${dom:-not set}"
         if systemctl is-active --quiet slowdns 2>/dev/null; then
-            echo "WARNING  : SlowDNS is active and fights for port 53 - stop it (SlowDNS menu, option 9)"
+            paragraph "Warning: SlowDNS is using port 53. Stop it in SlowDNS, option 9." "$Y"
         fi
-        echo "DNS needs: A record ns.<domain> -> this server, NS record for the"
-        echo "           tunnel subdomain -> ns.<domain> (Cloudflare: DNS only)."
-        echo "iPhone   : iOS clients use plain DNSTT, not Slipstream (SlowDNS menu)."
+        section "CLIENT ROUTING"
+        paragraph "Point the A record for ns.<domain> to this server and the tunnel subdomain's NS record to ns.<domain>. Use DNS only in Cloudflare."
+        paragraph "For iOS, use plain DNSTT from the SlowDNS menu." "$DIM"
         section "SETUP"
-        opt 1 "Install / set up Slipstream" "dnstm router + slip1 tunnel"
+        opt 1 "Set up Slipstream" "Install the dnstm router and slip1 tunnel"
         opt 2 "Set domain" "e.g. t.yourdomain.com, then start"
         opt 3 "Show client config" "Domain, certificate and dnst:// link"
         opt 4 "Diagnostics" "Router, listener and NS delegation"
@@ -1431,7 +1570,10 @@ while true; do
         10) update_panel ;;
         11) sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; echo "RAM cleared"; pause ;;
         12) read -rp "Reboot the VPS now? [y/N] " a; [ "$a" = y ] && reboot ;;
-        13) read -rp "UNINSTALL Ragnar Panel completely? [y/N] " a
+        13) page_header "Uninstall panel"; section "CONFIRM REMOVAL"
+            paragraph "Warning: this removes Ragnar from this server." "$Y"
+            ui_box_close
+            read -rp "UNINSTALL Ragnar Panel completely? [y/N] " a
             if [ "$a" = y ]; then
                 bash "$RAGNAR_DIR/uninstall.sh"
                 # The menu's own files are gone; do not keep drawing it.
