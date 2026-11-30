@@ -9,7 +9,8 @@ STATE_DIR="$RAGNAR_STATE_DIR"
 # Keep the screen available even if the panel files are missing or removed.
 width=${COLUMNS:-}
 if [[ -t 1 && -z $width ]]; then
-    size=$(stty size <&1 2>/dev/null) || size=
+    # Keep the output terminal available inside the command substitution.
+    { size=$(stty size <&3 2>/dev/null) || size=; } 3>&1
     width=${size##* }
 fi
 [[ $width =~ ^[1-9][0-9]{1,2}$ ]] || width=72
