@@ -21,8 +21,8 @@ theme_apply() {
     case "$1" in
         light|parchment)
             set -- light
-            paper=f4f1e6/255/7; ink=15232a/235/0; accent=1f6f5c/23/6; muted=52666d/240/0
-            ok=1c6b3c/22/2; warn=8a5a00/94/3; bad=a3343b/124/1 ;;
+            paper=f4f1e6/255/7; ink=15232a/235/0; accent=1f6f5c/23/4; muted=52666d/240/0
+            ok=1c6b3c/22/2; warn=8a5a00/94/5; bad=a3343b/124/1 ;;
         *)
             set -- night
             paper=111a20/234/0; ink=f3f1df/230/7; accent=94e2c8/116/6; muted=9aaeb5/109/7
