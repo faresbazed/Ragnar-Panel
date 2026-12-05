@@ -1,6 +1,6 @@
-  RAGNAR / SIGNAL ATLAS                                       ╭──────╮   ╭────
-  Server overview                                         ────╯  ╭───╯╭──╯
-  NODE · 192.0.2.10                                       ───────╯   ╰╯
+  Ragner VPS Panel                                            ╭──────╮   ╭────
+  Server overview                                         ────╯  ╭───╯╭──╯    
+  NODE · 192.0.2.10                                       ───────╯   ╰╯       
 
   01 / SIGNAL READOUT  ─────────────────────────────────────────────────────────
   │ 14                │ 3                 │ 1.2 GiB           │ 8.4 GiB
@@ -36,6 +36,5 @@
   12 !  Reboot VPS                        13 !  Uninstall panel
 
   07 / WORKSPACE  ──────────────────────────────────────────────────────────────
-   t ›  Appearance                         l ›  Layout
-   x ‹  Exit
+   t ›  Appearance                         x ‹  Exit
   @farisbazed · https://t.me/ragnaresim
