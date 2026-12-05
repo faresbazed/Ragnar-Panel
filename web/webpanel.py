@@ -346,23 +346,13 @@ ICONS = {
     "check": '<path d="m5 12 5 5L20 7"/>',
     "alert": '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
     "palette": '<path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1.1-2.6H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><path d="M7.5 11h.01M10 7.5h.01M14.5 7.5h.01M17 11h.01" stroke-width="2.5"/>',
-    "layout": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>',
 }
 
-THEMES = ("dark", "light", "orchid", "evergreen", "cobalt", "parchment")
-LAYOUTS = ("classic", "sidebar", "bento", "console")
-LAYOUT_LABELS = {
-    "classic": "Classic",
-    "sidebar": "Sidebar",
-    "bento": "Bento",
-    "console": "Console",
-}
+THEMES = ("night", "light")
 PAGE_HEAD = (
     "<script>(function(){try{"
-    "var t=localStorage.getItem('ragnar-theme');"
-    f"if({json.dumps(THEMES)}.includes(t))document.documentElement.setAttribute('data-theme',t);"
-    "var l=localStorage.getItem('ragnar-layout');"
-    f"if({json.dumps(LAYOUTS)}.includes(l))document.documentElement.setAttribute('data-layout',l);"
+    "if(localStorage.getItem('ragnar-theme')==='light')"
+    "document.documentElement.setAttribute('data-theme','light');"
     "}catch(e){}})();</script>"
 )
 
@@ -396,15 +386,6 @@ def theme_picker():
     return (f'<span class="theme-picker">{icon("palette")}'
             '<select id="theme-select" aria-label="Color theme" title="Color theme" '
             f'onchange="setTheme(this.value)">{options}</select></span>')
-
-
-def layout_picker():
-    options = "".join(
-        f'<option value="{lay}">{LAYOUT_LABELS[lay]}</option>' for lay in LAYOUTS
-    )
-    return (f'<span class="theme-picker layout-picker">{icon("layout")}'
-            '<select id="layout-select" aria-label="Panel layout" title="Panel layout" '
-            f'onchange="setLayout(this.value)">{options}</select></span>')
 
 
 CSS = """
@@ -446,114 +427,32 @@ CSS = """
 
 }
 
-html[data-theme="light"], html[data-theme="parchment"] {
+html[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f2ec;
-  --surface: #ffffff;
-  --surface-2: #f8f5ef;
-  --surface-3: #ede8df;
-  --surface-inset: #f3efe8;
-  --border: rgba(30, 24, 16, 0.09);
-  --border-strong: rgba(30, 24, 16, 0.17);
-
-  --text: #181512;
-  --text-muted: #5e574e;
-  --text-dim: #696056;
-
-  --accent: #995909;
-  --accent-hover: #834a05;
-  --accent-ink: #ffffff;
-  --accent-soft: rgba(196, 118, 21, 0.11);
-  --accent-text: #9e5b08;
-
-  --ok: #16a34a;
-  --ok-bg: rgba(22, 163, 74, 0.11);
-  --ok-text: #15803d;
-
-  --warn: #d97706;
-  --warn-bg: rgba(217, 119, 6, 0.12);
-  --warn-text: #b45309;
-
-  --danger: #dc2626;
-  --danger-bg: rgba(220, 38, 38, 0.10);
-  --danger-text: #b91c1c;
-
-
-}
-
-html[data-theme="orchid"] {
-  --bg: #1b1022;
-  --surface: #2b1d34;
-  --surface-2: #35243f;
-  --surface-3: #463050;
-  --surface-inset: #211628;
-  --border: #48334f;
-  --border-strong: #70567d;
-  --text: #f6eafa;
-  --text-muted: #d4bfdc;
-  --text-dim: #b49fbf;
-  --accent: #d7a6ef;
-  --accent-hover: #e9c4fb;
-  --accent-ink: #28132f;
-  --accent-soft: rgba(215, 166, 239, 0.15);
-  --accent-text: #e8bcff;
-}
-
-html[data-theme="evergreen"] {
-  --bg: #0d1c17;
-  --surface: #172b23;
-  --surface-2: #20372d;
-  --surface-3: #2c483a;
-  --surface-inset: #10221c;
-  --border: #334c3e;
-  --border-strong: #597664;
-  --text: #e5f3e8;
-  --text-muted: #c0d8c5;
-  --text-dim: #9cb5a3;
-  --accent: #a6d6ab;
-  --accent-hover: #c2e9be;
-  --accent-ink: #10291b;
-  --accent-soft: rgba(166, 214, 171, 0.14);
-  --accent-text: #b9e9be;
-}
-
-html[data-theme="cobalt"] {
-  --bg: #0b1730;
-  --surface: #13264a;
-  --surface-2: #1a3159;
-  --surface-3: #25426f;
-  --surface-inset: #0e1e3d;
-  --border: #304972;
-  --border-strong: #53729e;
-  --text: #ecf3ff;
-  --text-muted: #c1d1ef;
-  --text-dim: #9fb5d8;
-  --accent: #73a9ff;
-  --accent-hover: #9cc3ff;
-  --accent-ink: #0b1a36;
-  --accent-soft: rgba(115, 169, 255, 0.17);
-  --accent-text: #a3c8ff;
-}
-
-html[data-theme="parchment"] {
-  --bg: #e8dcc3;
-  --surface: #fff5df;
-  --surface-2: #f4e8cc;
-  --surface-3: #e7d8b9;
-  --surface-inset: #f9efd9;
-  --border: #d4c3a3;
-  --border-strong: #ab9473;
-  --text: #30281f;
-  --text-muted: #5c4d3a;
-  --text-dim: #6e5b40;
-  --accent: #65402e;
-  --accent-hover: #4a3024;
-  --accent-ink: #fff5df;
-  --accent-soft: rgba(101, 64, 46, 0.11);
-  --accent-text: #643923;
-  --ok-text: #245c32;
-  --warn-text: #824405;
-  --danger-text: #9b2821;
+  --bg: #f3f1df;
+  --surface: #fbfaf1;
+  --surface-2: #ebe8d5;
+  --surface-3: #dcd9c3;
+  --surface-inset: #f7f5e9;
+  --border: #d0cdb7;
+  --border-strong: #8f9c98;
+  --text: #111a20;
+  --text-muted: #36454c;
+  --text-dim: #52636a;
+  --accent: #1d6b59;
+  --accent-hover: #155546;
+  --accent-ink: #f8f6e8;
+  --accent-soft: rgba(29, 107, 89, 0.11);
+  --accent-text: #175a4b;
+  --ok: #16803d;
+  --ok-bg: rgba(22, 128, 61, 0.11);
+  --ok-text: #136132;
+  --warn: #b45309;
+  --warn-bg: rgba(180, 83, 9, 0.12);
+  --warn-text: #8a3f06;
+  --danger: #c42424;
+  --danger-bg: rgba(196, 36, 36, 0.10);
+  --danger-text: #9b1c1c;
 }
 
 * { box-sizing: border-box; }
@@ -584,7 +483,7 @@ svg { display: block; width: 18px; height: 18px; }
 .logo-badge { display: grid; place-items: center; width: 38px; height: 38px; color: var(--accent-ink); background: var(--accent); border-radius: 50%; }
 .logo-icon { width: 24px; height: 24px; }
 .brand-text { display: grid; line-height: 1.12; gap: 3px; }
-.brand-name { font-weight: 760; font-size: 1.02rem; letter-spacing: .14em; }
+.brand-name { font-weight: 760; font-size: 1.02rem; letter-spacing: .02em; }
 .brand-sub { font: 11px/1.3 var(--font-mono); color: var(--text-muted); }
 .nav { grid-column: 1/-1; order: 3; display: flex; gap: 6px; min-width: 0; margin-top: 12px; overflow-x: auto; }
 .nav a { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 2px solid transparent; color: var(--text-muted); font-weight: 550; font-size: 14px; text-decoration: none; white-space: nowrap; }
@@ -706,28 +605,6 @@ label { display: block; color: var(--text-muted); font-size: 13px; margin: 12px 
 .login-card .btn[type=submit] { margin-top: 20px; width: 100%; justify-content: space-between; }
 .login-pickers { flex-wrap: wrap; margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--border); }
 
-html[data-layout="bento"] .dash-grid { grid-template-columns: minmax(0, 1fr); }
-html[data-layout="bento"] .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; background: none; border: 0; }
-html[data-layout="bento"] .metric-card { border: 1px solid var(--border); border-radius: 12px; }
-html[data-layout="bento"] .page-heading, html[data-layout="bento"] .login-split { border-radius: 16px; overflow: hidden; }
-html[data-layout="console"] body { font-family: var(--font-mono); font-size: 14px; }
-html[data-layout="console"] h1, html[data-layout="console"] .showcase-title { font-family: inherit; font-size: clamp(2rem, 3vw, 3.3rem); }
-html[data-layout="console"] .page-heading { grid-template-columns: 1fr; border-inline-start: 3px solid var(--accent); }
-html[data-layout="console"] .heading-copy { padding: 16px; }
-html[data-layout="console"] .atlas-plate { display: none; }
-html[data-layout="console"] .metric-card, html[data-layout="console"] td { padding: 8px 10px; }
-html[data-layout="console"] .dash-grid { grid-template-columns: minmax(0, 1fr); }
-html[data-layout="console"] .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-html[data-layout="sidebar"] .login-split { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
-@media (min-width: 1080px) {
-  html[data-layout="sidebar"] .app-body { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100vh; }
-  html[data-layout="sidebar"] .topbar { border-right: 1px solid var(--border); }
-  html[data-layout="sidebar"] .topbar-inner { position: sticky; top: 0; max-height: 100vh; overflow-y: auto; display: flex; align-items: stretch; flex-direction: column; padding: 24px 14px; }
-  html[data-layout="sidebar"] .nav { flex-direction: column; }
-  html[data-layout="sidebar"] .nav small { margin-left: auto; }
-  html[data-layout="sidebar"] .topbar-utils { order: 4; flex-wrap: wrap; margin-top: 20px; }
-  html[data-layout="sidebar"] .main { padding-inline: clamp(18px, 2.2vw, 38px); }
-}
 @media (max-width: 1050px) {
   .dash-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -744,13 +621,13 @@ html[data-layout="sidebar"] .login-split { grid-template-columns: minmax(0, .8fr
   .account-index .empty-cell { padding: 14px; }
   .nav a { padding: 10px; }
   .nav small, .logout-link span { display: none; }
-  .cards, html[data-layout] .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-heading { grid-template-columns: minmax(0, 1fr) 22%; }
   .composer-card, .edit-sheet, .settings-grid, .kv-grid { grid-template-columns: minmax(0, 1fr); }
   .sheet-heading { padding-block: 14px; }
   .settings-grid { gap: 0; }
   .main { padding-top: 16px; }
-  .login-split, html[data-layout="sidebar"] .login-split { grid-template-columns: minmax(0, 1fr); }
+  .login-split { grid-template-columns: minmax(0, 1fr); }
   .login-showcase { position: relative; isolation: isolate; overflow: hidden; }
   .showcase-head { margin: 18px 22px 0; }
   .cover-type { margin: 16px 22px; max-width: 66%; }
@@ -776,16 +653,11 @@ html[data-layout="sidebar"] .login-split { grid-template-columns: minmax(0, .8fr
 
 CLIENT_JS = """
 var themeSelect = document.getElementById('theme-select');
-if (themeSelect) themeSelect.value = document.documentElement.getAttribute('data-theme') || 'dark';
+if (themeSelect) themeSelect.value = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'night';
 function setTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  try { localStorage.setItem('ragnar-theme', theme); } catch (e) {}
-}
-var layoutSelect = document.getElementById('layout-select');
-if (layoutSelect) layoutSelect.value = document.documentElement.getAttribute('data-layout') || 'classic';
-function setLayout(layout) {
-  document.documentElement.setAttribute('data-layout', layout);
-  try { localStorage.setItem('ragnar-layout', layout); } catch (e) {}
+  if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  else document.documentElement.removeAttribute('data-theme');
+  try { localStorage.setItem('ragnar-theme', theme === 'light' ? 'light' : 'night'); } catch (e) {}
 }
 function toggleLoginPw(btn) {
   var inp = document.getElementById('login-pass');
@@ -943,14 +815,13 @@ def layout(title, active, body, flash="", page_icon="server", extra_js=""):
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Ragnar VPS Management Panel - {esc(title)}">
-<title>{esc(title)} - Ragnar Panel</title>{PAGE_HEAD}<style>{CSS}</style></head>
+<title>{esc(title)} - Ragner VPS Panel</title>{PAGE_HEAD}<style>{CSS}</style></head>
 <body class="app-body"><a class="skip-link" href="#main">Skip to content</a>
 <header class="topbar"><div class="topbar-inner">
 <a class="brand" href="{U('/')}"><span class="logo-badge">{icon("brand", "logo-icon")}</span>
-<span class="brand-text"><span class="brand-name">RAGNAR</span><span class="brand-sub">Signal Atlas</span></span></a>
+<span class="brand-text"><span class="brand-name">Ragner VPS Panel</span><span class="brand-sub">Signal Atlas</span></span></a>
 <nav class="nav" aria-label="Primary navigation">{links}</nav>
 <div class="topbar-utils">
-{layout_picker()}
 {theme_picker()}
 <a class="logout-link" href="{U('/logout')}" aria-label="Log out">{icon("logout", "nav-icon")}<span>Logout</span></a>
 </div></div></header>
@@ -969,11 +840,11 @@ def login_page(error=""):
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Sign in to Ragnar VPS Management Panel">
-<title>Login - Ragnar Panel</title>{PAGE_HEAD}<style>{CSS}</style></head>
+<title>Login - Ragner VPS Panel</title>{PAGE_HEAD}<style>{CSS}</style></head>
 <body class="login-body"><main class="login-shell"><div class="login-split">
 <div class="login-showcase">
 <div class="showcase-head"><span class="logo-badge">{icon("brand", "logo-icon")}</span>
-<span class="brand-text"><span class="brand-name">RAGNAR</span><span class="brand-sub">by @farisbazed</span></span></div>
+<span class="brand-text"><span class="brand-name">Ragner VPS Panel</span><span class="brand-sub">by @farisbazed</span></span></div>
 <div class="cover-type"><div class="atlas-label">Network operations</div>
 <div class="showcase-title">Signal <br>Atlas<span>.</span></div>
 <p class="showcase-copy">Your node, accounts, and services in one workspace.</p></div>
@@ -988,7 +859,7 @@ def login_page(error=""):
 <div class="pw-group"><input id="login-pass" name="password" type="password" autocomplete="current-password" required>
 <button class="btn sm grey" type="button" onclick="toggleLoginPw(this)">Show</button></div>
 <button class="btn" id="login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button></form>
-<div class="login-pickers">{layout_picker()}{theme_picker()}</div>
+<div class="login-pickers">{theme_picker()}</div>
 </div></div></main><script>{CLIENT_JS}</script></body></html>"""
 
 
