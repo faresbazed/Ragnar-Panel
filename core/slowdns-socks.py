@@ -15,7 +15,9 @@ import os
 import signal
 import socket
 import struct
+import subprocess
 import sys
+import time
 
 
 HOST = os.environ.get("RAGNAR_SOCKS_HOST", "127.0.0.1")
@@ -37,10 +39,27 @@ REP_CMD_NOT_SUPPORTED = 0x07
 REP_ATYP_NOT_SUPPORTED = 0x08
 
 _AUTH_CACHE = {"path": None, "mtime": None, "users": {}}
+_AUTH_FAILURES = {}
+AUTH_FAIL_WINDOW = 60.0
+AUTH_FAIL_MAX = 5
+AUTH_FAIL_DELAY = float(os.environ.get("RAGNAR_SOCKS_AUTH_FAIL_DELAY", "0.5"))
 
 
 def _discover_local_ips():
     ips = set()
+    try:
+        out = subprocess.check_output(["ip", "-o", "addr", "show"], text=True, timeout=2)
+        for line in out.splitlines():
+            parts = line.split()
+            for idx, tok in enumerate(parts):
+                if tok in ("inet", "inet6") and idx + 1 < len(parts):
+                    raw = parts[idx + 1].split("/", 1)[0].split("%", 1)[0]
+                    try:
+                        ips.add(ipaddress.ip_address(raw))
+                    except ValueError:
+                        pass
+    except (OSError, subprocess.SubprocessError):
+        pass
     for probe in (("8.8.8.8", 53, socket.AF_INET), ("2001:4860:4860::8888", 53, socket.AF_INET6)):
         try:
             with socket.socket(probe[2], socket.SOCK_DGRAM) as s:
@@ -88,6 +107,28 @@ def _load_auth_users(db_path=AUTH_DB):
     return users
 
 
+def _auth_rate_limited(username, now=None):
+    now = time.monotonic() if now is None else now
+    cutoff = now - AUTH_FAIL_WINDOW
+    stamps = [t for t in _AUTH_FAILURES.get(username, ()) if t > cutoff]
+    if stamps:
+        _AUTH_FAILURES[username] = stamps
+    else:
+        _AUTH_FAILURES.pop(username, None)
+    return len(stamps) >= AUTH_FAIL_MAX
+
+
+def _record_auth_failure(username, now=None):
+    now = time.monotonic() if now is None else now
+    cutoff = now - AUTH_FAIL_WINDOW
+    if username not in _AUTH_FAILURES and len(_AUTH_FAILURES) >= 1024:
+        oldest = next(iter(_AUTH_FAILURES))
+        _AUTH_FAILURES.pop(oldest, None)
+    stamps = [t for t in _AUTH_FAILURES.get(username, ()) if t > cutoff]
+    stamps.append(now)
+    _AUTH_FAILURES[username] = stamps
+
+
 def verify_credentials(username, password, db_path=AUTH_DB):
     if not username or not password:
         return False
@@ -100,14 +141,15 @@ def verify_credentials(username, password, db_path=AUTH_DB):
     expiry = user.get("expiry")
     if expiry:
         try:
-            if _dt.date.fromisoformat(str(expiry)) < _dt.date.today():
+            today_utc = _dt.datetime.now(_dt.timezone.utc).date()
+            if _dt.date.fromisoformat(str(expiry)) < today_utc:
                 return False
         except ValueError:
             return False
     stored = user.get("password")
     if not isinstance(stored, str) or not stored:
         return False
-    return hmac.compare_digest(stored, password)
+    return hmac.compare_digest(stored.encode("utf-8"), password.encode("utf-8"))
 
 
 def is_blocked_ip(ip_str, allow_loopback=ALLOW_LOOPBACK, local_ips=LOCAL_HOST_IPS):
@@ -235,10 +277,14 @@ async def handle_client(reader, writer, sem, allow_loopback=ALLOW_LOOPBACK,
         uname = (await asyncio.wait_for(reader.readexactly(ulen), timeout=HANDSHAKE_TIMEOUT)).decode("utf-8", "strict")
         plen = (await asyncio.wait_for(reader.readexactly(1), timeout=HANDSHAKE_TIMEOUT))[0]
         passwd = (await asyncio.wait_for(reader.readexactly(plen), timeout=HANDSHAKE_TIMEOUT)).decode("utf-8", "strict")
-        if not verify_credentials(uname, passwd, db_path=auth_db):
+        if _auth_rate_limited(uname) or not verify_credentials(uname, passwd, db_path=auth_db):
+            _record_auth_failure(uname)
+            if AUTH_FAIL_DELAY > 0:
+                await asyncio.sleep(AUTH_FAIL_DELAY)
             writer.write(b"\x01\x01")
             await writer.drain()
             return
+        _AUTH_FAILURES.pop(uname, None)
         writer.write(b"\x01\x00")
         await writer.drain()
 

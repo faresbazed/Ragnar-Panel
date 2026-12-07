@@ -64,15 +64,22 @@ class SlowDNSSocksTests(unittest.TestCase):
             db.write_text(json.dumps({
                 "users": {
                     "alice": {"password": "secret", "enabled": True, "expiry": "2099-01-01"},
+                    "unicode": {"password": "كلمة-سر-123", "enabled": True, "expiry": "2099-01-01"},
                     "disabled": {"password": "secret", "enabled": False, "expiry": "2099-01-01"},
                     "expired": {"password": "secret", "enabled": True, "expiry": "2020-01-01"},
                 }
             }))
             self.assertTrue(socks.verify_credentials("alice", "secret", db_path=str(db)))
+            self.assertTrue(socks.verify_credentials("unicode", "كلمة-سر-123", db_path=str(db)))
+            self.assertFalse(socks.verify_credentials("unicode", "wrong", db_path=str(db)))
             self.assertFalse(socks.verify_credentials("alice", "wrong", db_path=str(db)))
             self.assertFalse(socks.verify_credentials("disabled", "secret", db_path=str(db)))
             self.assertFalse(socks.verify_credentials("expired", "secret", db_path=str(db)))
             self.assertFalse(socks.verify_credentials("missing", "secret", db_path=str(db)))
+            for _ in range(socks.AUTH_FAIL_MAX):
+                socks._record_auth_failure("brute", now=100.0)
+            self.assertTrue(socks._auth_rate_limited("brute", now=110.0))
+            self.assertFalse(socks._auth_rate_limited("brute", now=170.0))
 
     def test_socks5_auth_relay_dns_error_capacity_and_shutdown(self):
         socks = load_socks_module()
