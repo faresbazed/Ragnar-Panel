@@ -200,6 +200,12 @@ func acceptSessions() {
 \t\tif rc := conn.SetMtu(mtu); !rc {
 \t\t\tpanic(rc)
 \t\t}
+\t\tgo func() {
+\t\t\tdefer func() {
+\t\t\t\tlog.Printf("end session %08x", conn.GetConv())
+\t\t\t\tconn.Close()
+\t\t\t}()
+\t\t}()
 }
 func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 \tif query.Flags&0x8000 != 0 {
@@ -284,6 +290,9 @@ func main() {
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
             "conn.SetMtu(sessionMTU)",
+            "registerClientSession(conn.RemoteAddr(), conn)",
+            "unregisterClientSession(conn.RemoteAddr(), conn)",
+            "_ = activeSess.SetMtu(m)",
             "func adaptivePayloadLimit(",
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
             "setClientMaxUDP(clientID, respMaxUDP)",
