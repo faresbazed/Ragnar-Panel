@@ -27,7 +27,14 @@ index a0146a6..55b0670 100644
 +		conn.SetWindowSize(2048, 2048)
 +		conn.SetACKNoDelay(true)
 +		conn.SetWriteDelay(false)
- 		if rc := conn.SetMtu(mtu); !rc {
++		sessionMTU := mtu
++		if clientLimit := getClientMaxUDP(conn.RemoteAddr()); clientLimit != maxUDPPayload {
++			if m := computeMaxEncodedPayload(clientLimit) - 2; m >= 80 && m < sessionMTU {
++				sessionMTU = m
++			}
++		}
+-		if rc := conn.SetMtu(mtu); !rc {
++		if rc := conn.SetMtu(sessionMTU); !rc {
  			panic(rc)
  		}
 @@ -500,7 +498,7 @@ type record struct {

@@ -4,12 +4,16 @@
 # integrated into this panel's environment (2026-11-13).
 #
 # Everything functional is that panel's code, kept intact:
-#   * turbo-v3 patched dnstt-server build (core/slowdns-patch.py):
+#   * turbo-v4 patched dnstt-server build (core/slowdns-patch.py):
+#     Adaptive EDNS Packing (no FORMERR on smaller resolvers, per-client
+#     KCP MTU adaptation, exact per-response QNAME packing),
 #     turbotunnel QueueSize = 2048 (RemoteMap capped at 1024 entries),
 #     smux buffers 4 MB stream / 16 MB session,
 #     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(2048, 2048) +
 #     SetACKNoDelay(true) + SetWriteDelay(false), 16 MB UDP socket buffers,
 #     16 sharded sendLoop workers (4096 query queue), fast-path sendLoop
+#   * optional direct local SOCKS5 backend (127.0.0.1:1080 via
+#     ragnar-slowdns-socks.service) to avoid double SSH encryption
 #   * their sysctl UDP buffer step, their NAT cleanup/assert block
 #     (IPv4 + IPv6), their Cloudflare API auto-provisioning,
 #     their systemd unit shape (Nice -15, -mtu, NAT ExecStartPre)
@@ -42,8 +46,10 @@ THEIR_DIR="/etc/vps-panel/slowdns"
 SETTINGS="$BASE/settings.json"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
-TURBO_VERSION="turbo-v3"
+TURBO_VERSION="turbo-v4"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
+SOCKS_UNIT=/etc/systemd/system/ragnar-slowdns-socks.service
+SOCKS_SCRIPT="$BASE/core/slowdns-socks.py"
 mkdir -p "$SD_DIR" "$THEIR_DIR"
 
 # The SlowDNS binary and unit may also be used by the sister panel. Snapshot
@@ -55,6 +61,9 @@ if [ -r "$BASE/core/install-state.sh" ]; then
     ragnar_backup_file "$BIN" || { echo "[slowdns-setup] cannot preserve existing dnstt-server" >&2; exit 1; }
     ragnar_backup_file /etc/systemd/system/slowdns.service || {
         echo "[slowdns-setup] cannot preserve existing SlowDNS service" >&2; exit 1;
+    }
+    ragnar_backup_file "$SOCKS_UNIT" || {
+        echo "[slowdns-setup] cannot preserve existing SlowDNS SOCKS5 service" >&2; exit 1;
     }
     for file in server.key server.pub .turbo_kcp_patched nameserver mtu dns_resolver target_port; do
         ragnar_backup_file "$THEIR_DIR/$file" || {
@@ -162,7 +171,7 @@ ensure_go() {
 # ---------------------------------------------------------------------
 CURRENT_MARKER=$(cat "$MARKER" 2>/dev/null || true)
 if [ ! -x "$BIN" ] || [ "$CURRENT_MARKER" != "$TURBO_VERSION" ]; then
-    say "Compiling Turbo-v3 dnstt-server (KCP NoDelay+ACKNoDelay, 2048 Window, 16 Workers, 16MB SMUX/UDP)..."
+    say "Compiling Turbo-v4 dnstt-server (Adaptive EDNS, KCP NoDelay+ACKNoDelay, 2048 Window, 16 Workers, 16MB SMUX/UDP)..."
     GO_BIN=$(ensure_go) || { say "ERROR: no Go >= 1.21 toolchain available - see $BUILD_LOG"; exit 1; }
     TMP=$(mktemp -d -p /var/tmp)
     if ! git clone https://www.bamsoftware.com/git/dnstt.git "$TMP/dnstt" >>"$BUILD_LOG" 2>&1 && \
@@ -344,10 +353,37 @@ firewall_prestart() {
         done
     done
 }
+SOCKS_AFTER=""
+SOCKS_WANTS=""
+if [ "$TARGET" = "1080" ]; then
+    [ -r "$SOCKS_SCRIPT" ] || SOCKS_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/slowdns-socks.py"
+    cat > "$SOCKS_UNIT" <<EOF
+[Unit]
+Description=Ragnar SlowDNS Direct SOCKS5 Backend (127.0.0.1:1080)
+After=network.target
+
+[Service]
+Type=simple
+Nice=-10
+LimitNOFILE=65536
+Environment=RAGNAR_SOCKS_HOST=127.0.0.1
+Environment=RAGNAR_SOCKS_PORT=1080
+ExecStart=/usr/bin/python3 $SOCKS_SCRIPT
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    SOCKS_AFTER=" ragnar-slowdns-socks.service"
+    SOCKS_WANTS="Wants=ragnar-slowdns-socks.service"
+fi
+
 cat > /etc/systemd/system/slowdns.service <<EOF
 [Unit]
 Description=Ragnar Turbo SlowDNS (DNSTT) Server (UDP 53 -> 5300 -> 127.0.0.1:${TARGET}, MTU ${MTU})
-After=network.target ssh.service dropbear.service
+After=network.target ssh.service dropbear.service${SOCKS_AFTER}
+${SOCKS_WANTS}
 
 [Service]
 Type=simple
@@ -364,6 +400,13 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
+if [ "$TARGET" = "1080" ]; then
+    systemctl enable ragnar-slowdns-socks >/dev/null 2>&1 || true
+    systemctl restart ragnar-slowdns-socks
+else
+    systemctl stop ragnar-slowdns-socks >/dev/null 2>&1 || true
+    systemctl disable ragnar-slowdns-socks >/dev/null 2>&1 || true
+fi
 systemctl enable slowdns >/dev/null 2>&1 || true
 systemctl restart slowdns
 say "SlowDNS running: NS ${NS}, MTU ${MTU}, resolver ${RESOLVER}, target 127.0.0.1:${TARGET}"

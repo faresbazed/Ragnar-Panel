@@ -3,7 +3,7 @@
 # Revives any dead panel service so a crashed backend never takes a
 # shared port down with it (HAProxy also health-checks and skips dead
 # backends in the meantime).
-SERVICES="haproxy xray sing-box ragnar-wsproxy ragnar-landing dropbear zivpn udp-custom badvpn-udpgw slowdns ragnar-web"
+SERVICES="haproxy xray sing-box ragnar-wsproxy ragnar-landing dropbear zivpn udp-custom badvpn-udpgw slowdns ragnar-slowdns-socks ragnar-web"
 for svc in $SERVICES; do
     if ! systemctl is-active --quiet "$svc" 2>/dev/null \
        && systemctl is-enabled --quiet "$svc" 2>/dev/null; then

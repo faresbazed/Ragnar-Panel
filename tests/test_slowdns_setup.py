@@ -20,7 +20,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v3\n"):
+                  existing=False, fail_insert=False, marker="turbo-v4\n", target=""):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -54,19 +54,25 @@ class SlowDNSSetupTests(unittest.TestCase):
             ip.chmod(0o755)
             source = Path(os.environ.get("SLOWDNS_SETUP_SCRIPT", ROOT / "core/slowdns-setup.sh"))
             script = tmp / "slowdns-setup.sh"
-            for helper in ("panel-state.py", "ragnar.py", "slowdns-patch.py"):
+            for helper in ("panel-state.py", "ragnar.py", "slowdns-patch.py", "slowdns-socks.py"):
                 (tmp / helper).symlink_to(ROOT / "core" / helper)
             unit = tmp / "slowdns.service"
+            socks_unit = tmp / "ragnar-slowdns-socks.service"
             # Isolate absolute host paths without changing the setup logic.
             script.write_text(source.read_text().replace(
                 'THEIR_DIR="/etc/vps-panel/slowdns"', f'THEIR_DIR="{tmp / "sister"}"'
             ).replace('BIN=/usr/local/bin/dnstt-server', f'BIN="{binary}"').replace(
                 '/etc/systemd/system/slowdns.service', str(unit)
+            ).replace(
+                '/etc/systemd/system/ragnar-slowdns-socks.service', str(socks_unit)
             ))
             env = {**os.environ, "RAGNAR_DIR": str(base),
                    "PATH": f"{bin_dir}:{os.environ['PATH']}", "COMMAND_LOG": str(log)}
+            argv = ["bash", str(script), nameserver]
+            if target:
+                argv += ["", "", "", str(target)]
             result = subprocess.run(
-                ["bash", str(script), nameserver], capture_output=True, text=True,
+                argv, capture_output=True, text=True,
                 env=env,
             )
             commands = log.read_text().splitlines()
@@ -114,16 +120,19 @@ class SlowDNSSetupTests(unittest.TestCase):
                         self.assertEqual(actual[command], rules[command])
                     elif not fail_insert:
                         self.assertTrue(all("--comment ragnar-slowdns" in rule for rule in actual[command]))
-            return commands, unit.read_text() if unit.exists() else None
+            return commands, unit.read_text() if unit.exists() else None, (
+                socks_unit.read_text() if socks_unit.exists() else None
+            )
 
     def test_blank_nameserver_leaves_firewall_and_services_untouched(self):
-        commands, unit = self.run_setup("")
+        commands, unit, socks_unit = self.run_setup("")
         self.assertEqual([c for c in commands if c.startswith(
             ("iptables ", "ip6tables ", "ufw ", "systemctl "))], [])
         self.assertIsNone(unit)
+        self.assertIsNone(socks_unit)
 
     def assert_service_setup(self, nameserver, stored_nameserver=""):
-        commands, unit = self.run_setup(nameserver, stored_nameserver)
+        commands, unit, socks_unit = self.run_setup(nameserver, stored_nameserver)
         for command in ("iptables", "ip6tables"):
             for spec in (
                 "-p udp --dport 5300 -j REDIRECT --to-ports 53",
@@ -138,8 +147,21 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("ufw allow 53/udp", commands)
         self.assertIn("ufw allow 5300/udp", commands)
         self.assertIn("systemctl restart slowdns", commands)
+        self.assertIn("systemctl stop ragnar-slowdns-socks", commands)
         self.assertIn("Environment=GOGC=200", unit)
         self.assertIn(f" {nameserver or stored_nameserver} 127.0.0.1:22", unit)
+        self.assertIsNone(socks_unit)
+
+    def test_socks5_backend_creates_and_enables_socks_unit(self):
+        commands, unit, socks_unit = self.run_setup("ns.example.com", target="1080")
+        self.assertIsNotNone(socks_unit)
+        self.assertIn("slowdns-socks.py", socks_unit)
+        self.assertIn("RAGNAR_SOCKS_PORT=1080", socks_unit)
+        self.assertIn("Wants=ragnar-slowdns-socks.service", unit)
+        self.assertIn(" ns.example.com 127.0.0.1:1080", unit)
+        self.assertIn("systemctl enable ragnar-slowdns-socks", commands)
+        self.assertIn("systemctl restart ragnar-slowdns-socks", commands)
+        self.assertIn("systemctl restart slowdns", commands)
 
     def test_valid_nameserver_adds_redirects_and_creates_service(self):
         self.assert_service_setup("ns.example.com")
@@ -176,12 +198,37 @@ func acceptSessions() {
 \t\t)
 \t\tconn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
 \t\tif rc := conn.SetMtu(mtu); !rc {
+\t\t\tpanic(rc)
 \t\t}
 }
+func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
+\tif query.Flags&0x8000 != 0 {
+\t\treturn nil, nil
+\t}
+\tif len(query.Question) != 1 {
+\t\treturn resp, nil
+\t}
+\tif payloadSize < maxUDPPayload {
+\t\tresp.Flags |= dns.RcodeFormatError
+\t\tlog.Printf("FORMERR: requester payload size %d is too small (minimum %d)", payloadSize, maxUDPPayload)
+\t\treturn resp, nil
+\t}
+
+\treturn resp, payload
+}
+type record struct {
+\tResp     *dns.Message
+\tAddr     net.Addr
+\tClientID turbotunnel.ClientID
+}
 func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch chan<- *record) error {
+\t\tresp, payload := responseFor(&query, domain)
+\t\tif n == len(clientID) {
+\t\t}
 \t\t\tcase ch <- &record{resp, addr, clientID}:
 }
 func sendLoop() {
+\t\t\tlimit := maxEncodedPayload
 \t\t\ttimer := time.NewTimer(maxResponseDelay)
 \t\t\ttimerExpired := false
 \t\t\tfor {
@@ -195,6 +242,15 @@ func sendLoop() {
 \t\t\tif !timerExpired && !timer.Stop() {
 \t\t\t\t<-timer.C
 \t\t\t}
+\t\tif len(buf) > maxUDPPayload {
+\t\t\tlog.Printf("truncating response of %d bytes to max of %d", len(buf), maxUDPPayload)
+\t\t\tbuf = buf[:maxUDPPayload]
+\t\t\tbuf[2] |= 0x02 // TC = 1
+\t\t}
+}
+func computeMaxEncodedPayload(limit int) int {
+\tresp, _ := responseFor(query, dns.Name([][]byte{}))
+\treturn 0
 }
 func run() {
 \tch := make(chan *record, 100)
@@ -227,15 +283,20 @@ func main() {
             "conn.SetWindowSize(2048, 2048)",
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
+            "conn.SetMtu(sessionMTU)",
+            "func adaptivePayloadLimit(",
+            "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
+            "setClientMaxUDP(clientID, respMaxUDP)",
             "uc.SetReadBuffer(16 * 1024 * 1024)",
             "uc.SetWriteBuffer(16 * 1024 * 1024)",
             "chs := make([]chan *record, 16)",
-            "chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID}:",
+            "chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID, respMaxUDP}:",
             "recvLoop(domain, dnsConn, ttConn, chs)",
             "defer done()",
         ):
             self.assertIn(expected, patched_bam)
         self.assertNotIn("timerExpired", patched_bam)
+        self.assertNotIn("FORMERR: requester payload size", patched_bam)
 
         mygod_main = bam_main.replace(
             "ch chan<- *record)",
@@ -290,7 +351,7 @@ func main() {
                    "PATH": f"{bin_dir}:/usr/bin:/bin"}
             result = subprocess.run(["bash", str(script), "ns.example.com"],
                                     capture_output=True, text=True, env=env)
-            self.assertIn("Compiling Turbo-v3 dnstt-server", result.stdout)
+            self.assertIn("Compiling Turbo-v4 dnstt-server", result.stdout)
             self.assertNotEqual(result.returncode, 0)
 
 
