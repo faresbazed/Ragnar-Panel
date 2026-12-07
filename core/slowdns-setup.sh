@@ -5,8 +5,9 @@
 #
 # Everything functional is that panel's code, kept intact:
 #   * turbo-v3 patched dnstt-server build (core/slowdns-patch.py):
-#     turbotunnel QueueSize = 4096, smux buffers 4 MB stream / 16 MB session,
-#     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(4096, 4096) +
+#     turbotunnel QueueSize = 2048 (RemoteMap capped at 1024 entries),
+#     smux buffers 4 MB stream / 16 MB session,
+#     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(2048, 2048) +
 #     SetACKNoDelay(true) + SetWriteDelay(false), 16 MB UDP socket buffers,
 #     16 sharded sendLoop workers (4096 query queue), fast-path sendLoop
 #   * their sysctl UDP buffer step, their NAT cleanup/assert block
@@ -161,7 +162,7 @@ ensure_go() {
 # ---------------------------------------------------------------------
 CURRENT_MARKER=$(cat "$MARKER" 2>/dev/null || true)
 if [ ! -x "$BIN" ] || [ "$CURRENT_MARKER" != "$TURBO_VERSION" ]; then
-    say "Compiling Turbo-v3 dnstt-server (KCP NoDelay+ACKNoDelay, 4096 Window, 16 Workers, 16MB SMUX/UDP)..."
+    say "Compiling Turbo-v3 dnstt-server (KCP NoDelay+ACKNoDelay, 2048 Window, 16 Workers, 16MB SMUX/UDP)..."
     GO_BIN=$(ensure_go) || { say "ERROR: no Go >= 1.21 toolchain available - see $BUILD_LOG"; exit 1; }
     TMP=$(mktemp -d -p /var/tmp)
     if ! git clone https://www.bamsoftware.com/git/dnstt.git "$TMP/dnstt" >>"$BUILD_LOG" 2>&1 && \

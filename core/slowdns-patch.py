@@ -23,8 +23,24 @@ def patch_consts(text):
     return _sub_once(
         text,
         r"const\s+QueueSize\s*=\s*\d+",
-        "const QueueSize = 4096",
+        "const QueueSize = 2048",
         "turbotunnel QueueSize",
+    )
+
+
+def patch_remotemap(text):
+    # Cap RemoteMap entries so unauthenticated DNS floods with random ClientIDs
+    # cannot exhaust memory with unbounded SendQueue allocations.
+    return _sub_once(
+        text,
+        r"(\t\} else \{\n\t\t// Not found, create a new one\.\n)",
+        (
+            r"\1"
+            "\t\tfor len(inner.byAge) >= 1024 {\n"
+            "\t\t\theap.Pop(inner)\n"
+            "\t\t}\n"
+        ),
+        "remotemap max entries cap",
     )
 
 
@@ -42,14 +58,14 @@ def patch_main(text):
     )
 
     # 2. KCP turbo parameters: aggressive nodelay (10ms tick, fast resend=2,
-    #    no congestion window), immediate ACKs, immediate writes, and 4096
+    #    no congestion window), immediate ACKs, immediate writes, and 2048
     #    static window matched to turbotunnel.QueueSize.
     text = _sub_once(
         text,
         r"conn\.SetNoDelay\([^)]*\)\s*\n\s*conn\.SetWindowSize\([^)]*\)",
         (
             "conn.SetNoDelay(1, 10, 2, 1)\n"
-            "\t\tconn.SetWindowSize(4096, 4096)\n"
+            "\t\tconn.SetWindowSize(2048, 2048)\n"
             "\t\tconn.SetACKNoDelay(true)\n"
             "\t\tconn.SetWriteDelay(false)"
         ),
@@ -189,10 +205,12 @@ def patch_main(text):
 def patch_tree(root):
     root = Path(root)
     consts_path = root / "turbotunnel" / "consts.go"
+    remotemap_path = root / "turbotunnel" / "remotemap.go"
     main_path = root / "dnstt-server" / "main.go"
-    if not consts_path.is_file() or not main_path.is_file():
+    if not consts_path.is_file() or not remotemap_path.is_file() or not main_path.is_file():
         raise ValueError(f"not a dnstt source tree: {root}")
     consts_path.write_text(patch_consts(consts_path.read_text()))
+    remotemap_path.write_text(patch_remotemap(remotemap_path.read_text()))
     main_path.write_text(patch_main(main_path.read_text()))
 
 

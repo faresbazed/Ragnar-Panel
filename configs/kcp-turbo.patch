@@ -24,7 +24,7 @@ index a0146a6..55b0670 100644
 -		)
 -		conn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
 +		conn.SetNoDelay(1, 10, 2, 1)
-+		conn.SetWindowSize(4096, 4096)
++		conn.SetWindowSize(2048, 2048)
 +		conn.SetACKNoDelay(true)
 +		conn.SetWriteDelay(false)
  		if rc := conn.SetMtu(mtu); !rc {
@@ -174,7 +174,20 @@ index 5684bf7..24d8943 100644
  // QueueSize is the size of send and receive queues in QueuePacketConn and
  // RemoteMap.
 -const QueueSize = 128
-+const QueueSize = 4096
++const QueueSize = 2048
  
  var errClosedPacketConn = errors.New("operation on closed connection")
  var errNotImplemented = errors.New("not implemented")
+diff --git a/turbotunnel/remotemap.go b/turbotunnel/remotemap.go
+--- a/turbotunnel/remotemap.go
++++ b/turbotunnel/remotemap.go
+@@ -124,6 +124,9 @@ func (inner *remoteMapInner) Lookup(addr net.Addr, now time.Time) *remoteRecord
+ 		heap.Fix(inner, i)
+ 	} else {
+ 		// Not found, create a new one.
++		for len(inner.byAge) >= 1024 {
++			heap.Pop(inner)
++		}
+ 		record = &remoteRecord{
+ 			Addr:      addr,
+ 			LastSeen:  now,

@@ -159,7 +159,9 @@ class SlowDNSSetupTests(unittest.TestCase):
     def test_patch_module_supports_bamsoftware_and_mygod_layouts(self):
         patch = load_patch_module()
         consts = "package turbotunnel\nconst QueueSize = 128\n"
-        self.assertIn("const QueueSize = 4096", patch.patch_consts(consts))
+        self.assertIn("const QueueSize = 2048", patch.patch_consts(consts))
+        rmap = "\t} else {\n\t\t// Not found, create a new one.\n\t\trecord = &remoteRecord{}\n"
+        self.assertIn("for len(inner.byAge) >= 1024 {", patch.patch_remotemap(rmap))
 
         bam_main = """package main
 func acceptStreams() {
@@ -222,7 +224,7 @@ func main() {
             "smuxConfig.MaxStreamBuffer = 4 * 1024 * 1024",
             "smuxConfig.MaxReceiveBuffer = 16 * 1024 * 1024",
             "conn.SetNoDelay(1, 10, 2, 1)",
-            "conn.SetWindowSize(4096, 4096)",
+            "conn.SetWindowSize(2048, 2048)",
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
             "uc.SetReadBuffer(16 * 1024 * 1024)",

@@ -596,7 +596,7 @@ fi
 
 # ---------------------------------------------------------------------
 # SlowDNS - turbo-v3 dnstt-server (KCP NoDelay(1, 10, 2, 1) +
-# ACKNoDelay + WriteDelay(false) + window 4096, QueueSize 4096, smux
+# ACKNoDelay + WriteDelay(false) + window 2048, QueueSize 2048, smux
 # 4 MB/16 MB, 16 MB UDP buffers, 16 sharded sendLoop workers) managed
 # by core/slowdns-setup.sh + core/slowdns-patch.py: config in
 # settings.json, keys in $BASE/slowdns/, /etc/vps-panel/slowdns/ layout
