@@ -31,7 +31,7 @@ else
     exec 9>"$LOCK" || die "Cannot open install lock"
     flock -n 9 || die "Another install or update is already running"
 fi
-code_files=(core/{ragnar.py,checker.py,wsproxy.py,install-state.sh,panel-state.py,watchdog.sh,slowdns-setup.sh,update.sh,terminal-theme.sh,lifecycle-ui.sh}
+code_files=(core/{ragnar.py,checker.py,wsproxy.py,install-state.sh,panel-state.py,watchdog.sh,slowdns-setup.sh,slowdns-patch.py,update.sh,terminal-theme.sh,lifecycle-ui.sh}
             menu.sh uninstall.sh web/webpanel.py)
 for file in "${code_files[@]}" core/cert-deploy.sh configs/{99-ragnar-tuning.conf,haproxy.cfg}; do
     [ -s "$SRC/$file" ] || die "Incomplete release: missing $file"
@@ -297,6 +297,8 @@ PermitTunnel yes
 AllowTcpForwarding yes
 GatewayPorts yes
 X11Forwarding no
+UseDNS no
+GSSAPIAuthentication no
 ClientAliveInterval 60
 ClientAliveCountMax 10
 MaxSessions 100
@@ -305,7 +307,7 @@ ragnar_backup_file /etc/default/dropbear || die "Cannot preserve existing Dropbe
 cat > /etc/default/dropbear <<'EOF'
 NO_START=0
 DROPBEAR_PORT=109
-DROPBEAR_EXTRA_ARGS="-p 143 -W 65536"
+DROPBEAR_EXTRA_ARGS="-p 143 -W 1048576"
 DROPBEAR_BANNER=""
 DROPBEAR_RECEIVE_WINDOW=1048576
 EOF
@@ -593,14 +595,14 @@ else
 fi
 
 # ---------------------------------------------------------------------
-# SlowDNS - the Ragnar-VPS-Management-Panel implementation (turbo
-# dnstt-server: KCP NoDelay(1, 10, 2, 1) + window 1024, QueueSize
-# 1024, smux 4 MB; their NAT/CF/unit code) integrated into this
-# panel by core/slowdns-setup.sh: config in settings.json, keys in
-# $BASE/slowdns/, their /etc/vps-panel/slowdns/ layout mirrored on
-# every run. First run adopts any existing SlowDNS identity found
-# in /etc/vps-panel/slowdns/ (from the other panel or the earlier
-# verbatim install) so the keypair never changes under an upgrade.
+# SlowDNS - turbo-v3 dnstt-server (KCP NoDelay(1, 10, 2, 1) +
+# ACKNoDelay + WriteDelay(false) + window 2048, QueueSize 2048, smux
+# 4 MB/16 MB, 16 MB UDP buffers, 16 sharded sendLoop workers) managed
+# by core/slowdns-setup.sh + core/slowdns-patch.py: config in
+# settings.json, keys in $BASE/slowdns/, /etc/vps-panel/slowdns/ layout
+# mirrored on every run. First run adopts any existing SlowDNS identity
+# found in /etc/vps-panel/slowdns/ so the keypair never changes under
+# an upgrade.
 # ---------------------------------------------------------------------
 ragnar_backup_file /etc/systemd/system/slowdns.service || die "Cannot preserve existing SlowDNS service"
 if ! RAGNAR_DIR="$BASE" bash "$BASE/core/slowdns-setup.sh" "${NS:-}" "" ""; then

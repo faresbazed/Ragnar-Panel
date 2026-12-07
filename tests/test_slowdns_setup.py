@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,15 +11,23 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def load_patch_module():
+    spec = importlib.util.spec_from_file_location("slowdns_patch", ROOT / "core/slowdns-patch.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False):
+                  existing=False, fail_insert=False, marker="turbo-v3\n"):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
             slowdns = base / "slowdns"
             slowdns.mkdir(parents=True)
-            (slowdns / ".turbo_kcp_patched").touch()
+            if marker is not None:
+                (slowdns / ".turbo_kcp_patched").write_text(marker)
             (slowdns / "server.key").write_text("private-key\n")
             (slowdns / "server.pub").write_text("public-key\n")
             (base / "settings.json").write_text(json.dumps({"ns": stored_nameserver}))
@@ -45,7 +54,7 @@ class SlowDNSSetupTests(unittest.TestCase):
             ip.chmod(0o755)
             source = Path(os.environ.get("SLOWDNS_SETUP_SCRIPT", ROOT / "core/slowdns-setup.sh"))
             script = tmp / "slowdns-setup.sh"
-            for helper in ("panel-state.py", "ragnar.py"):
+            for helper in ("panel-state.py", "ragnar.py", "slowdns-patch.py"):
                 (tmp / helper).symlink_to(ROOT / "core" / helper)
             unit = tmp / "slowdns.service"
             # Isolate absolute host paths without changing the setup logic.
@@ -129,6 +138,7 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("ufw allow 53/udp", commands)
         self.assertIn("ufw allow 5300/udp", commands)
         self.assertIn("systemctl restart slowdns", commands)
+        self.assertIn("Environment=GOGC=200", unit)
         self.assertIn(f" {nameserver or stored_nameserver} 127.0.0.1:22", unit)
 
     def test_valid_nameserver_adds_redirects_and_creates_service(self):
@@ -145,6 +155,143 @@ class SlowDNSSetupTests(unittest.TestCase):
 
     def test_unit_tolerates_unavailable_firewall(self):
         self.run_setup("ns.example.com", restart=True, fail_insert=True)
+
+    def test_patch_module_supports_bamsoftware_and_mygod_layouts(self):
+        patch = load_patch_module()
+        consts = "package turbotunnel\nconst QueueSize = 128\n"
+        self.assertIn("const QueueSize = 2048", patch.patch_consts(consts))
+        rmap = "\t} else {\n\t\t// Not found, create a new one.\n\t\trecord = &remoteRecord{}\n"
+        self.assertIn("for len(inner.byAge) >= 1024 {", patch.patch_remotemap(rmap))
+
+        bam_main = """package main
+func acceptStreams() {
+\tsmuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
+}
+func acceptSessions() {
+\t\tconn.SetNoDelay(
+\t\t\t0,
+\t\t\t0,
+\t\t\t0,
+\t\t\t1,
+\t\t)
+\t\tconn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
+\t\tif rc := conn.SetMtu(mtu); !rc {
+\t\t}
+}
+func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch chan<- *record) error {
+\t\t\tcase ch <- &record{resp, addr, clientID}:
+}
+func sendLoop() {
+\t\t\ttimer := time.NewTimer(maxResponseDelay)
+\t\t\ttimerExpired := false
+\t\t\tfor {
+\t\t\t\tvar p []byte
+\t\t\t\tunstash := ttConn.Unstash(rec.ClientID)
+\t\t\t\toutgoing := ttConn.OutgoingQueue(rec.ClientID)
+\t\t\t\tif len(p) == 0 {
+\t\t\t\t\tbreak
+\t\t\t\t}
+\t\t\t}
+\t\t\tif !timerExpired && !timer.Stop() {
+\t\t\t\t<-timer.C
+\t\t\t}
+}
+func run() {
+\tch := make(chan *record, 100)
+\tdefer close(ch)
+\tgo func() {
+\t\tdefer done()
+\t\terr := sendLoop(dnsConn, ttConn, ch, maxEncodedPayload)
+\t\tif err != nil {
+\t\t\tlog.Printf("sendLoop: %v", err)
+\t\t}
+\t}()
+\tgo func() {
+\t\tdefer done()
+\t\terr := recvLoop(domain, dnsConn, ttConn, ch)
+\t}()
+}
+func main() {
+\t\tdnsConn, err := net.ListenPacket("udp", udpAddr)
+\t\tif err != nil {
+\t\t\tfmt.Fprintf(os.Stderr, "opening UDP listener: %v\\n", err)
+\t\t\tos.Exit(1)
+\t\t}
+}
+"""
+        patched_bam = patch.patch_main(bam_main)
+        for expected in (
+            "smuxConfig.MaxStreamBuffer = 4 * 1024 * 1024",
+            "smuxConfig.MaxReceiveBuffer = 16 * 1024 * 1024",
+            "conn.SetNoDelay(1, 10, 2, 1)",
+            "conn.SetWindowSize(2048, 2048)",
+            "conn.SetACKNoDelay(true)",
+            "conn.SetWriteDelay(false)",
+            "uc.SetReadBuffer(16 * 1024 * 1024)",
+            "uc.SetWriteBuffer(16 * 1024 * 1024)",
+            "chs := make([]chan *record, 16)",
+            "chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID}:",
+            "recvLoop(domain, dnsConn, ttConn, chs)",
+            "defer done()",
+        ):
+            self.assertIn(expected, patched_bam)
+        self.assertNotIn("timerExpired", patched_bam)
+
+        mygod_main = bam_main.replace(
+            "ch chan<- *record)",
+            "ch chan<- *record, fallbackMgr *FallbackManager)",
+        ).replace(
+            "\t\t\ttimerExpired := false\n", "",
+        ).replace(
+            "\t\t\tif !timerExpired && !timer.Stop() {\n\t\t\t\t<-timer.C\n\t\t\t}\n",
+            "\t\t\ttimer.Stop()\n",
+        ).replace(
+            "\t\tdefer done()\n", "",
+        ).replace(
+            "recvLoop(domain, dnsConn, ttConn, ch)",
+            "recvLoop(domain, dnsConn, ttConn, ch, fallbackMgr)",
+        )
+        patched_mygod = patch.patch_main(mygod_main)
+        self.assertIn("recvLoop(domain, dnsConn, ttConn, chs, fallbackMgr)", patched_mygod)
+        self.assertIn("chs := make([]chan *record, 16)", patched_mygod)
+        self.assertNotIn("defer done()", patched_mygod)
+
+        with self.assertRaises(ValueError):
+            patch.patch_consts("package turbotunnel\n")
+
+    def test_outdated_marker_triggers_rebuild_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            base = tmp / "ragnar"
+            slowdns = base / "slowdns"
+            slowdns.mkdir(parents=True)
+            (slowdns / ".turbo_kcp_patched").write_text("")
+            (slowdns / "server.key").write_text("private-key\n")
+            (slowdns / "server.pub").write_text("public-key\n")
+            (base / "settings.json").write_text(json.dumps({"ns": "ns.example.com"}))
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            binary = bin_dir / "dnstt-server"
+            binary.write_text("#!/usr/bin/env bash\nexit 0\n")
+            binary.chmod(0o755)
+            for cmd in ("sysctl", "apt-get", "wget"):
+                shim = bin_dir / cmd
+                shim.write_text("#!/bin/sh\nexit 1\n")
+                shim.chmod(0o755)
+            script = tmp / "slowdns-setup.sh"
+            for helper in ("panel-state.py", "ragnar.py", "slowdns-patch.py"):
+                (tmp / helper).symlink_to(ROOT / "core" / helper)
+            script.write_text((ROOT / "core/slowdns-setup.sh").read_text().replace(
+                'THEIR_DIR="/etc/vps-panel/slowdns"', f'THEIR_DIR="{tmp / "sister"}"'
+            ).replace('BIN=/usr/local/bin/dnstt-server', f'BIN="{binary}"').replace(
+                '/usr/local/go-1.22/bin/go', str(tmp / "no-go")
+            ))
+            env = {**os.environ, "RAGNAR_DIR": str(base),
+                   "PATH": f"{bin_dir}:/usr/bin:/bin"}
+            result = subprocess.run(["bash", str(script), "ns.example.com"],
+                                    capture_output=True, text=True, env=env)
+            self.assertIn("Compiling Turbo-v3 dnstt-server", result.stdout)
+            self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

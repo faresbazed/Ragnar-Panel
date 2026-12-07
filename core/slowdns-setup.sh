@@ -4,9 +4,12 @@
 # integrated into this panel's environment (2026-11-13).
 #
 # Everything functional is that panel's code, kept intact:
-#   * turbo-patched dnstt-server build (their sed patch, verbatim):
-#     turbotunnel QueueSize = 1024, smux buffers 4 MB,
-#     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(1024, 1024)
+#   * turbo-v3 patched dnstt-server build (core/slowdns-patch.py):
+#     turbotunnel QueueSize = 2048 (RemoteMap capped at 1024 entries),
+#     smux buffers 4 MB stream / 16 MB session,
+#     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(2048, 2048) +
+#     SetACKNoDelay(true) + SetWriteDelay(false), 16 MB UDP socket buffers,
+#     16 sharded sendLoop workers (4096 query queue), fast-path sendLoop
 #   * their sysctl UDP buffer step, their NAT cleanup/assert block
 #     (IPv4 + IPv6), their Cloudflare API auto-provisioning,
 #     their systemd unit shape (Nice -15, -mtu, NAT ExecStartPre)
@@ -39,6 +42,7 @@ THEIR_DIR="/etc/vps-panel/slowdns"
 SETTINGS="$BASE/settings.json"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
+TURBO_VERSION="turbo-v3"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 mkdir -p "$SD_DIR" "$THEIR_DIR"
 
@@ -88,18 +92,26 @@ RESOLVER=$(get_setting slowdns_resolver 1.1.1.1)
 TARGET=$(get_setting slowdns_target 22)
 
 # ---------------------------------------------------------------------
-# 1. Kernel UDP buffers (their step 1; the maximums are only ever
-#    raised here, never lowered - this panel's sysctl file sets 64 MB)
+# 1. Kernel UDP buffers (only raise floors/ceilings, never lower;
+#    dnstt-server sets 16 MB per-socket UDP buffers directly so we do
+#    not bloat rmem_default/wmem_default for idle system sockets)
 # ---------------------------------------------------------------------
-sysctl -w net.core.rmem_default=16777216 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_default=16777216 >/dev/null 2>&1 || true
 for k in net.core.rmem_max net.core.wmem_max; do
     cur=$(sysctl -n "$k" 2>/dev/null || echo 0)
     if [ "${cur:-0}" -lt 33554432 ]; then
         sysctl -w "$k=33554432" >/dev/null 2>&1 || true
     fi
 done
-sysctl -w net.core.netdev_max_backlog=16384 >/dev/null 2>&1 || true
+for k in net.ipv4.udp_rmem_min net.ipv4.udp_wmem_min; do
+    cur=$(sysctl -n "$k" 2>/dev/null || echo 0)
+    if [ "${cur:-0}" -lt 65536 ]; then
+        sysctl -w "$k=65536" >/dev/null 2>&1 || true
+    fi
+done
+cur=$(sysctl -n net.core.netdev_max_backlog 2>/dev/null || echo 0)
+if [ "${cur:-0}" -lt 16384 ]; then
+    sysctl -w net.core.netdev_max_backlog=16384 >/dev/null 2>&1 || true
+fi
 
 # ---------------------------------------------------------------------
 # Go toolchain (dnstt needs Go >= 1.21)
@@ -127,7 +139,7 @@ ensure_go() {
     fi
     if ! go_is_new_enough "$go_bin"; then
         case "$(uname -m)" in aarch64|arm64) ga=arm64 ;; *) ga=amd64 ;; esac
-        if wget -q "https://go.dev/dl/go1.22.12.linux-${ga}.tar.gz" \
+        if wget -q "https://go.dev/dl/go1.24.4.linux-${ga}.tar.gz" \
                 -O /tmp/go.tgz >>"$BUILD_LOG" 2>&1 && \
            rm -rf /usr/local/go-1.22 /usr/local/go && \
            tar -C /usr/local -xzf /tmp/go.tgz >>"$BUILD_LOG" 2>&1 && \
@@ -144,12 +156,13 @@ ensure_go() {
 }
 
 # ---------------------------------------------------------------------
-# 2. Build the turbo-patched dnstt-server (their patch, verbatim sed;
+# 2. Build the turbo-v3 patched dnstt-server (core/slowdns-patch.py;
 #    full clone for bamsoftware - its dumb-HTTP git rejects shallow
 #    clones - shallow only for the GitHub mirror)
 # ---------------------------------------------------------------------
-if [ ! -x "$BIN" ] || [ ! -f "$MARKER" ]; then
-    say "Compiling Turbo-Optimized dnstt-server (KCP NoDelay + 1024 Window + 4MB SMUX buffer)..."
+CURRENT_MARKER=$(cat "$MARKER" 2>/dev/null || true)
+if [ ! -x "$BIN" ] || [ "$CURRENT_MARKER" != "$TURBO_VERSION" ]; then
+    say "Compiling Turbo-v3 dnstt-server (KCP NoDelay+ACKNoDelay, 2048 Window, 16 Workers, 16MB SMUX/UDP)..."
     GO_BIN=$(ensure_go) || { say "ERROR: no Go >= 1.21 toolchain available - see $BUILD_LOG"; exit 1; }
     TMP=$(mktemp -d -p /var/tmp)
     if ! git clone https://www.bamsoftware.com/git/dnstt.git "$TMP/dnstt" >>"$BUILD_LOG" 2>&1 && \
@@ -157,18 +170,17 @@ if [ ! -x "$BIN" ] || [ ! -f "$MARKER" ]; then
         say "ERROR: could not clone dnstt source - see $BUILD_LOG"
         rm -rf "$TMP"; exit 1
     fi
-    if [ -f "$TMP/dnstt/turbotunnel/consts.go" ]; then
-        sed -i 's/QueueSize.*=.*/QueueSize = 1024/' "$TMP/dnstt/turbotunnel/consts.go" || true
-    fi
-    if [ -f "$TMP/dnstt/dnstt-server/main.go" ]; then
-        sed -i 's/MaxStreamBuffer = .*/MaxStreamBuffer = 4 * 1024 * 1024\n\tsmuxConfig.MaxReceiveBuffer = 4 * 1024 * 1024/' "$TMP/dnstt/dnstt-server/main.go" || true
-        sed -i 's/if rc := conn.SetMtu(mtu); !rc {/conn.SetNoDelay(1, 10, 2, 1)\n\t\tconn.SetWindowSize(1024, 1024)\n\t\tif rc := conn.SetMtu(mtu); !rc {/' "$TMP/dnstt/dnstt-server/main.go" || true
+    patch_helper="$(dirname "${BASH_SOURCE[0]}")/slowdns-patch.py"
+    if ! python3 "$patch_helper" "$TMP/dnstt" >>"$BUILD_LOG" 2>&1; then
+        say "ERROR: dnstt turbo patch failed - see $BUILD_LOG"
+        rm -rf "$TMP"; exit 1
     fi
     if (cd "$TMP/dnstt/dnstt-server" && \
         GOPROXY=https://proxy.golang.org,direct CGO_ENABLED=0 \
         "$GO_BIN" build -ldflags="-s -w" -trimpath -o "$BIN" .) >>"$BUILD_LOG" 2>&1; then
-        chmod +x "$BIN"; touch "$MARKER"
-        say "Built $BIN"
+        chmod +x "$BIN"
+        printf '%s\n' "$TURBO_VERSION" > "$MARKER"
+        say "Built $BIN ($TURBO_VERSION)"
     else
         say "ERROR: dnstt-server build failed - see $BUILD_LOG"
         rm -rf "$TMP"; exit 1
@@ -195,7 +207,7 @@ for f in server.key server.pub; do
     fi
 done
 chmod 600 "$THEIR_DIR/server.key" || exit 1
-[ -f "$MARKER" ] && touch "$THEIR_DIR/.turbo_kcp_patched" || true
+[ -f "$MARKER" ] && cp "$MARKER" "$THEIR_DIR/.turbo_kcp_patched" 2>/dev/null || true
 printf '%s\n' "$NS" > "$THEIR_DIR/nameserver"
 printf '%s\n' "$MTU" > "$THEIR_DIR/mtu"
 printf '%s\n' "$RESOLVER" > "$THEIR_DIR/dns_resolver"
@@ -341,6 +353,7 @@ After=network.target ssh.service dropbear.service
 Type=simple
 Nice=-15
 LimitNOFILE=1000000
+Environment=GOGC=200
 $(firewall_prestart)
 ExecStart=$BIN -udp :5300 -mtu ${MTU} -privkey-file $SD_DIR/server.key ${NS} 127.0.0.1:${TARGET}
 Restart=always

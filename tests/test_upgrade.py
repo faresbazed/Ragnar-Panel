@@ -91,7 +91,7 @@ esac''')
         }
         for name, data in self.saved.items():
             self.write(self.base / name, data, 0o600)
-        self.write(self.base / "slowdns/.turbo_kcp_patched", "")
+        self.write(self.base / "slowdns/.turbo_kcp_patched", "turbo-v3\n")
         self.write(self.base / "version", "previous yesterday\n")
         self.updater = self.base / "core/update.sh"
         self.write(self.updater, (self.src / "core/update.sh").read_text())

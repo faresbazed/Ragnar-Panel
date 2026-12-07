@@ -1,48 +1,193 @@
+diff --git a/dnstt-server/main.go b/dnstt-server/main.go
+index a0146a6..55b0670 100644
 --- a/dnstt-server/main.go
 +++ b/dnstt-server/main.go
-@@ -247,6 +247,7 @@
+@@ -246,7 +246,8 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error
+ 	smuxConfig := smux.DefaultConfig()
  	smuxConfig.Version = 2
  	smuxConfig.KeepAliveTimeout = idleTimeout
- 	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
-+	smuxConfig.MaxReceiveBuffer = 16 * 1024 * 1024 // v2: default is 4194304
+-	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
++	smuxConfig.MaxStreamBuffer = 4 * 1024 * 1024
++	smuxConfig.MaxReceiveBuffer = 16 * 1024 * 1024
  	sess, err := smux.Server(rw, smuxConfig)
  	if err != nil {
  		return err
-@@ -293,13 +294,19 @@
+@@ -293,13 +294,10 @@ func acceptSessions(ln *kcp.Listener, privkey []byte, mtu int, upstream string)
  		conn.SetStreamMode(true)
  		// Disable the dynamic congestion window (limit only by the
  		// maximum of local and remote static windows).
-+		// KCP Turbo Speed Patch: aggressive nodelay + fast resend and a
-+		// much larger static window than stock dnstt (QueueSize/2).
-+		// Wire-compatible with unmodified dnstt clients: nodelay is a
-+		// local scheduling choice and the window is advertised in the
-+		// KCP header, so stock apps keep working.
- 		conn.SetNoDelay(
+-		conn.SetNoDelay(
 -			0, // default nodelay
 -			0, // default interval
 -			0, // default resend
 -			1, // nc=1 => congestion window off
-+			1,  // nodelay on
-+			10, // 10 ms update interval (v2: was 20 in the first patch)
-+			2,  // fast resend after 2 skipped ACKs
-+			1,  // nc=1 => congestion window off
- 		)
+-		)
 -		conn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
-+		conn.SetWindowSize(8*1024, 8*1024)
-+		conn.SetACKNoDelay(true) // v2: ACK every segment immediately
++		conn.SetNoDelay(1, 10, 2, 1)
++		conn.SetWindowSize(2048, 2048)
++		conn.SetACKNoDelay(true)
++		conn.SetWriteDelay(false)
  		if rc := conn.SetMtu(mtu); !rc {
  			panic(rc)
  		}
+@@ -500,7 +498,7 @@ type record struct {
+ // the incoming DNS queries, and puts them on ttConn's incoming queue. Whenever
+ // a query calls for a response, constructs a partial response and passes it to
+ // sendLoop over ch.
+-func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch chan<- *record) error {
++func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, chs []chan *record) error {
+ 	for {
+ 		var buf [4096]byte
+ 		n, addr, err := dnsConn.ReadFrom(buf[:])
+@@ -542,7 +540,7 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
+ 		// If a response is called for, pass it to sendLoop via the channel.
+ 		if resp != nil {
+ 			select {
+-			case ch <- &record{resp, addr, clientID}:
++			case chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID}:
+ 			default:
+ 			}
+ 		}
+@@ -589,17 +587,10 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
+ 			// into the response as will fit. Any packet that would
+ 			// overflow the capacity of the DNS response, we stash
+ 			// to be bundled into a future response.
+-			timer := time.NewTimer(maxResponseDelay)
+-			timerExpired := false
++			unstash := ttConn.Unstash(rec.ClientID)
++			outgoing := ttConn.OutgoingQueue(rec.ClientID)
+ 			for {
+ 				var p []byte
+-				unstash := ttConn.Unstash(rec.ClientID)
+-				outgoing := ttConn.OutgoingQueue(rec.ClientID)
+-				// Prioritize taking a packet first from the
+-				// stash, then from the outgoing queue, then
+-				// finally check for the expiration of the timer
+-				// or for a receive on ch (indicating a new
+-				// query that we must respond to).
+ 				select {
+ 				case p = <-unstash:
+ 				default:
+@@ -607,25 +598,24 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
+ 					case p = <-unstash:
+ 					case p = <-outgoing:
+ 					default:
++						if payload.Len() > 0 {
++							break
++						}
++						timer := time.NewTimer(maxResponseDelay)
+ 						select {
+ 						case p = <-unstash:
+ 						case p = <-outgoing:
+ 						case <-timer.C:
+-							timerExpired = true
+ 						case nextRec = <-ch:
+ 						}
++						if !timer.Stop() {
++							select {
++							case <-timer.C:
++							default:
++							}
++						}
+ 					}
+ 				}
+-				// We wait for the first packet in a bundle
+-				// only. The second and later packets must be
+-				// immediately available or they will be omitted
+-				// from this bundle.
+-				if !timerExpired && !timer.Stop() {
+-					<-timer.C
+-				}
+-				timer.Reset(0)
+-				timerExpired = false
+-
+ 				if len(p) == 0 {
+ 					// timer expired or receive on ch, we
+ 					// are done with this response.
+@@ -650,9 +640,6 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
+ 				binary.Write(&payload, binary.BigEndian, uint16(len(p)))
+ 				payload.Write(p)
+ 			}
+-			if !timerExpired && !timer.Stop() {
+-				<-timer.C
+-			}
+ 
+ 			rec.Resp.Answer[0].Data = dns.EncodeRDataTXT(payload.Bytes())
+ 		}
+@@ -819,23 +806,29 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
+ 		}
+ 	}()
+ 
+-	ch := make(chan *record, 100)
+-	defer close(ch)
++	chs := make([]chan *record, 16)
++	for i := range chs {
++		chs[i] = make(chan *record, 256)
++		defer close(chs[i])
++	}
+ 
+ 	// We could run multiple copies of sendLoop; that would allow more time
+ 	// for each response to collect downstream data before being evicted by
+ 	// another response that needs to be sent.
+-	go func() {
+-		defer done()
+-		err := sendLoop(dnsConn, ttConn, ch, maxEncodedPayload)
+-		if err != nil {
+-			log.Printf("sendLoop: %v", err)
+-		}
+-	}()
++	for _, workerCh := range chs {
++		workerCh := workerCh
++		go func() {
++			defer done()
++			err := sendLoop(dnsConn, ttConn, workerCh, maxEncodedPayload)
++			if err != nil {
++				log.Printf("sendLoop: %v", err)
++			}
++		}()
++	}
+ 
+ 	go func() {
+ 		defer done()
+-		err := recvLoop(domain, dnsConn, ttConn, ch)
++		err := recvLoop(domain, dnsConn, ttConn, chs)
+ 		if err != nil {
+ 			log.Printf("recvLoop: %v", err)
+ 		}
+@@ -937,6 +930,10 @@ Example:
+ 			fmt.Fprintf(os.Stderr, "opening UDP listener: %v\n", err)
+ 			os.Exit(1)
+ 		}
++		if uc, ok := dnsConn.(*net.UDPConn); ok {
++			_ = uc.SetReadBuffer(16 * 1024 * 1024)
++			_ = uc.SetWriteBuffer(16 * 1024 * 1024)
++		}
+ 
+ 		if pubkeyFilename != "" {
+ 			fmt.Fprintf(os.Stderr, "-pubkey-file may only be used with -gen-key\n")
+diff --git a/turbotunnel/consts.go b/turbotunnel/consts.go
+index 5684bf7..24d8943 100644
 --- a/turbotunnel/consts.go
 +++ b/turbotunnel/consts.go
-@@ -8,7 +8,9 @@
+@@ -8,7 +8,7 @@ import "errors"
  
  // QueueSize is the size of send and receive queues in QueuePacketConn and
  // RemoteMap.
 -const QueueSize = 128
-+// KCP Turbo v2: was 128 - at high poll rates the shallow queues
-+// dropped bursts and forced retransmits; 4096 smooths that.
-+const QueueSize = 4096
++const QueueSize = 2048
  
  var errClosedPacketConn = errors.New("operation on closed connection")
  var errNotImplemented = errors.New("not implemented")
+diff --git a/turbotunnel/remotemap.go b/turbotunnel/remotemap.go
+--- a/turbotunnel/remotemap.go
++++ b/turbotunnel/remotemap.go
+@@ -124,6 +124,9 @@ func (inner *remoteMapInner) Lookup(addr net.Addr, now time.Time) *remoteRecord
+ 		heap.Fix(inner, i)
+ 	} else {
+ 		// Not found, create a new one.
++		for len(inner.byAge) >= 1024 {
++			heap.Pop(inner)
++		}
+ 		record = &remoteRecord{
+ 			Addr:      addr,
+ 			LastSeen:  now,
