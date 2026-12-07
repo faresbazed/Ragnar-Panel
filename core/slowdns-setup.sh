@@ -46,7 +46,7 @@ THEIR_DIR="/etc/vps-panel/slowdns"
 SETTINGS="$BASE/settings.json"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
-TURBO_VERSION="turbo-v4"
+TURBO_VERSION="turbo-v4.1"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 SOCKS_UNIT=/etc/systemd/system/ragnar-slowdns-socks.service
 SOCKS_SCRIPT="$BASE/core/slowdns-socks.py"
@@ -366,6 +366,7 @@ After=network.target
 Type=simple
 Nice=-10
 LimitNOFILE=65536
+Environment=RAGNAR_DIR=$BASE
 Environment=RAGNAR_SOCKS_HOST=127.0.0.1
 Environment=RAGNAR_SOCKS_PORT=1080
 ExecStart=/usr/bin/python3 $SOCKS_SCRIPT

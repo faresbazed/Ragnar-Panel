@@ -20,7 +20,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4\n", target=""):
+                  existing=False, fail_insert=False, marker="turbo-v4.1\n", target=""):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -200,6 +200,12 @@ func acceptSessions() {
 \t\tif rc := conn.SetMtu(mtu); !rc {
 \t\t\tpanic(rc)
 \t\t}
+\t\tgo func() {
+\t\t\tdefer func() {
+\t\t\t\tlog.Printf("end session %08x", conn.GetConv())
+\t\t\t\tconn.Close()
+\t\t\t}()
+\t\t}()
 }
 func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 \tif query.Flags&0x8000 != 0 {
@@ -284,6 +290,9 @@ func main() {
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
             "conn.SetMtu(sessionMTU)",
+            "registerClientSession(conn.RemoteAddr(), conn)",
+            "unregisterClientSession(conn.RemoteAddr(), conn)",
+            "_ = activeSess.Close()",
             "func adaptivePayloadLimit(",
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
             "setClientMaxUDP(clientID, respMaxUDP)",
