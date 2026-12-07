@@ -31,7 +31,7 @@ else
     exec 9>"$LOCK" || die "Cannot open install lock"
     flock -n 9 || die "Another install or update is already running"
 fi
-code_files=(core/{ragnar.py,checker.py,wsproxy.py,install-state.sh,panel-state.py,watchdog.sh,slowdns-setup.sh,slowdns-patch.py,update.sh,terminal-theme.sh,lifecycle-ui.sh}
+code_files=(core/{ragnar.py,checker.py,wsproxy.py,install-state.sh,panel-state.py,watchdog.sh,slowdns-setup.sh,slowdns-patch.py,slowdns-socks.py,update.sh,terminal-theme.sh,lifecycle-ui.sh}
             menu.sh uninstall.sh web/webpanel.py)
 for file in "${code_files[@]}" core/cert-deploy.sh configs/{99-ragnar-tuning.conf,haproxy.cfg}; do
     [ -s "$SRC/$file" ] || die "Incomplete release: missing $file"
@@ -57,7 +57,7 @@ ragnar_state_init || die "Cannot create installer state directory"
 # Snapshot service state before apt can start newly installed daemons. On a
 # reinstall, the first-install snapshot is retained rather than overwritten.
 for svc in haproxy dropbear vnstat netfilter-persistent masterdnsvpn xray sing-box zivpn udp-custom badvpn-udpgw udpgw \
-           slowdns ragnar-wsproxy ragnar-landing ragnar-check ragnar-check.timer \
+           slowdns ragnar-slowdns-socks ragnar-wsproxy ragnar-landing ragnar-check ragnar-check.timer \
            ragnar-watchdog ragnar-watchdog.timer ragnar-web; do
     ragnar_capture_service_state "$svc" || warn "Could not record prior state for $svc"
 done
@@ -195,7 +195,7 @@ fetch_bin() {
 # about to be replaced (all units are restarted at the end).
 if [ "$IS_UPDATE" = 0 ]; then
     ragnar_capture_udp_custom_rules || warn "Could not record which untagged UDP Custom rules pre-existed; uninstall will leave them alone"
-    for u in zivpn udp-custom badvpn-udpgw udpgw slowdns xray sing-box ragnar-wsproxy; do
+    for u in zivpn udp-custom badvpn-udpgw udpgw slowdns ragnar-slowdns-socks xray sing-box ragnar-wsproxy; do
         systemctl stop "$u" 2>/dev/null || true
     done
 fi

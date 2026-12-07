@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply Ragnar Turbo-v3 performance patches to a dnstt source tree.
+"""Apply Ragnar Turbo-v4 performance patches to a dnstt source tree.
 
 Supports both upstream bamsoftware.com/git/dnstt.git and the Mygod/dnstt mirror.
 Raises ValueError if any expected patch point is missing so builds never silently
@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v3"
+TURBO_VERSION = "turbo-v4"
 
 
 def _sub_once(text, pattern, repl, label, flags=0):
@@ -44,6 +44,48 @@ def patch_remotemap(text):
     )
 
 
+def _patch_response_for(text):
+    m = re.search(
+        r"func responseFor\(query \*dns\.Message, domain dns\.Name\) \(\*dns\.Message, \[\]byte\) \{\n"
+        r".*?"
+        r"\treturn resp, payload\n\}",
+        text,
+        flags=re.DOTALL,
+    )
+    if not m:
+        raise ValueError("failed to apply patch step: responseFor adaptive EDNS")
+    body = m.group(0)
+    body = _sub_once(
+        body,
+        r"func responseFor\(query \*dns\.Message, domain dns\.Name\) \(\*dns\.Message, \[\]byte\) \{",
+        "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int) {",
+        "responseFor signature",
+    )
+    body = body.replace("\t\treturn nil, nil\n", "\t\treturn nil, nil, 0\n")
+    body = _sub_once(
+        body,
+        r"\tif payloadSize < maxUDPPayload \{\n"
+        r"\t\tresp\.Flags \|= dns\.RcodeFormatError\n"
+        r"\t\tlog\.Printf\([^\n]+\)\n"
+        r"\t\treturn resp, nil\n"
+        r"\t\}\n\n"
+        r"\treturn resp, payload\n\}",
+        (
+            "\teffectiveUDP := payloadSize\n"
+            "\tif effectiveUDP > maxUDPPayload {\n"
+            "\t\teffectiveUDP = maxUDPPayload\n"
+            "\t}\n"
+            "\tif effectiveUDP < 512 {\n"
+            "\t\teffectiveUDP = 512\n"
+            "\t}\n\n"
+            "\treturn resp, payload, effectiveUDP\n}"
+        ),
+        "responseFor adaptive payload size",
+    )
+    body = body.replace("\t\treturn resp, nil\n", "\t\treturn resp, nil, payloadSize\n")
+    return text[:m.start()] + body + text[m.end():]
+
+
 def patch_main(text):
     # 1. SMUX buffers: 4 MB per-stream, 16 MB total session receive buffer so
     #    one stream cannot starve concurrent multiplexed streams.
@@ -58,8 +100,8 @@ def patch_main(text):
     )
 
     # 2. KCP turbo parameters: aggressive nodelay (10ms tick, fast resend=2,
-    #    no congestion window), immediate ACKs, immediate writes, and 2048
-    #    static window matched to turbotunnel.QueueSize.
+    #    no congestion window), immediate ACKs, immediate writes, 2048 static
+    #    window matched to turbotunnel.QueueSize, and per-client adaptive MTU.
     text = _sub_once(
         text,
         r"conn\.SetNoDelay\([^)]*\)\s*\n\s*conn\.SetWindowSize\([^)]*\)",
@@ -72,8 +114,119 @@ def patch_main(text):
         "KCP turbo parameters",
         flags=re.DOTALL,
     )
+    text = _sub_once(
+        text,
+        r"\t\tif rc := conn\.SetMtu\(mtu\); !rc \{\n\t\t\tpanic\(rc\)\n\t\t\}",
+        (
+            "\t\tsessionMTU := mtu\n"
+            "\t\tif clientLimit := getClientMaxUDP(conn.RemoteAddr()); clientLimit != maxUDPPayload {\n"
+            "\t\t\tif m := computeMaxEncodedPayload(clientLimit) - 2; m >= 80 && m < sessionMTU {\n"
+            "\t\t\t\tsessionMTU = m\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t\tif rc := conn.SetMtu(sessionMTU); !rc {\n"
+            "\t\t\tpanic(rc)\n"
+            "\t\t}"
+        ),
+        "per-client adaptive KCP MTU",
+    )
 
-    # 3. Explicit 16 MB UDP socket buffers on the DNS listener so reboots do
+    # 3. Adaptive EDNS packing: never FORMERR smaller resolvers, track per-client
+    #    advertised EDNS payload size, and compute exact per-response TXT budget
+    #    using the actual QNAME length instead of the 255-byte worst case.
+    text = _patch_response_for(text)
+    text = _sub_once(
+        text,
+        r"type record struct \{\n"
+        r"\tResp\s+\*dns\.Message\n"
+        r"\tAddr\s+net\.Addr\n"
+        r"\tClientID\s+turbotunnel\.ClientID\n"
+        r"\}",
+        (
+            "var (\n"
+            "\tclientMaxUDPMu sync.RWMutex\n"
+            "\tclientMaxUDP   = make(map[turbotunnel.ClientID]int)\n"
+            ")\n\n"
+            "func setClientMaxUDP(id turbotunnel.ClientID, size int) {\n"
+            "\tif size < 512 {\n"
+            "\t\treturn\n"
+            "\t}\n"
+            "\tclientMaxUDPMu.Lock()\n"
+            "\tif cur, ok := clientMaxUDP[id]; ok {\n"
+            "\t\tif size < cur {\n"
+            "\t\t\tclientMaxUDP[id] = size\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tif len(clientMaxUDP) >= 1024 {\n"
+            "\t\t\tfor k := range clientMaxUDP {\n"
+            "\t\t\t\tdelete(clientMaxUDP, k)\n"
+            "\t\t\t\tbreak\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t\tclientMaxUDP[id] = size\n"
+            "\t}\n"
+            "\tclientMaxUDPMu.Unlock()\n"
+            "}\n\n"
+            "func getClientMaxUDP(addr net.Addr) int {\n"
+            "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
+            "\t\tclientMaxUDPMu.RLock()\n"
+            "\t\tsize := clientMaxUDP[id]\n"
+            "\t\tclientMaxUDPMu.RUnlock()\n"
+            "\t\tif size >= 512 {\n"
+            "\t\t\treturn size\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn maxUDPPayload\n"
+            "}\n\n"
+            "func adaptivePayloadLimit(resp *dns.Message, maxUDP int) int {\n"
+            "\tif maxUDP < 512 {\n"
+            "\t\tmaxUDP = 512\n"
+            "\t}\n"
+            "\tqnameLen := 1\n"
+            "\tif len(resp.Question) > 0 {\n"
+            "\t\tfor _, label := range resp.Question[0].Name {\n"
+            "\t\t\tqnameLen += len(label) + 1\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\toverhead := 12 + (qnameLen + 4) + 12\n"
+            "\tif len(resp.Additional) > 0 {\n"
+            "\t\toverhead += 11\n"
+            "\t}\n"
+            "\trdataMax := maxUDP - overhead\n"
+            "\tif rdataMax <= 1 {\n"
+            "\t\treturn 0\n"
+            "\t}\n"
+            "\treturn rdataMax - (rdataMax+255)/256\n"
+            "}\n\n"
+            "type record struct {\n"
+            "\tResp     *dns.Message\n"
+            "\tAddr     net.Addr\n"
+            "\tClientID turbotunnel.ClientID\n"
+            "\tMaxUDP   int\n"
+            "}"
+        ),
+        "record MaxUDP and adaptive EDNS helpers",
+    )
+    text = _sub_once(
+        text,
+        r"resp, payload := responseFor\(&query, domain\)",
+        "resp, payload, respMaxUDP := responseFor(&query, domain)",
+        "recvLoop responseFor call",
+    )
+    text = _sub_once(
+        text,
+        r"if n == len\(clientID\) \{\n",
+        "if n == len(clientID) {\n\t\t\tsetClientMaxUDP(clientID, respMaxUDP)\n",
+        "recvLoop track client MaxUDP",
+    )
+    text = _sub_once(
+        text,
+        r"resp, _ := responseFor\(query, dns\.Name\(\[\]\[\]byte\{\}\)\)",
+        "resp, _, _ := responseFor(query, dns.Name([][]byte{}))",
+        "computeMaxEncodedPayload responseFor call",
+    )
+
+    # 4. Explicit 16 MB UDP socket buffers on the DNS listener so reboots do
     #    not drop back to net.core.rmem_default (512 KB).
     text = _sub_once(
         text,
@@ -92,7 +245,7 @@ def patch_main(text):
         "UDP socket buffers",
     )
 
-    # 4. Shard sendLoop across 16 workers (4096 total queued queries vs 100)
+    # 5. Shard sendLoop across 16 workers (4096 total queued queries vs 100)
     #    keyed by ClientID[0] so different clients run in parallel without
     #    evicting each other's waits, while each client stays ordered.
     text = _sub_once(
@@ -104,7 +257,7 @@ def patch_main(text):
     text = _sub_once(
         text,
         r"case ch <- &record\{resp, addr, clientID\}:",
-        "case chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID}:",
+        "case chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID, respMaxUDP}:",
         "recvLoop sharded dispatch",
     )
     text = _sub_once(
@@ -144,9 +297,42 @@ def patch_main(text):
         "run recvLoop call",
     )
 
-    # 5. Fast-path sendLoop: hoist Unstash/OutgoingQueue lookups out of the
-    #    inner packing loop (avoids 2 mutex locks + heap fixes per packet) and
-    #    only allocate a response-delay timer when no data is immediately ready.
+    # 6. Fast-path sendLoop with per-response adaptive packing & truncation.
+    text = _sub_once(
+        text,
+        r"\t\t\tlimit := maxEncodedPayload\n",
+        (
+            "\t\t\trespLimit := rec.MaxUDP\n"
+            "\t\t\tif respLimit < 512 {\n"
+            "\t\t\t\trespLimit = maxUDPPayload\n"
+            "\t\t\t}\n"
+            "\t\t\tlimit := adaptivePayloadLimit(rec.Resp, respLimit)\n"
+            "\t\t\tif limit <= 0 {\n"
+            "\t\t\t\tlimit = maxEncodedPayload\n"
+            "\t\t\t}\n"
+        ),
+        "sendLoop adaptive payload limit",
+    )
+    text = _sub_once(
+        text,
+        r"\t\tif len\(buf\) > maxUDPPayload \{\n"
+        r"\t\t\tlog\.Printf\(\"truncating response of %d bytes to max of %d\", len\(buf\), maxUDPPayload\)\n"
+        r"\t\t\tbuf = buf\[:maxUDPPayload\]\n"
+        r"\t\t\tbuf\[2\] \|= 0x02 // TC = 1\n"
+        r"\t\t\}",
+        (
+            "\t\ttruncLimit := rec.MaxUDP\n"
+            "\t\tif truncLimit < 512 {\n"
+            "\t\t\ttruncLimit = maxUDPPayload\n"
+            "\t\t}\n"
+            "\t\tif len(buf) > truncLimit {\n"
+            "\t\t\tlog.Printf(\"truncating response of %d bytes to max of %d\", len(buf), truncLimit)\n"
+            "\t\t\tbuf = buf[:truncLimit]\n"
+            "\t\t\tbuf[2] |= 0x02 // TC = 1\n"
+            "\t\t}"
+        ),
+        "sendLoop adaptive truncation",
+    )
     text = _sub_once(
         text,
         r"\t\t\ttimer := time\.NewTimer\(maxResponseDelay\)\n"

@@ -93,7 +93,7 @@ stop_unit() {
 if registered /etc/haproxy/haproxy.cfg; then stop_unit haproxy; fi
 for unit in ragnar-check.timer ragnar-watchdog.timer ragnar-check.service ragnar-watchdog.service \
             xray.service sing-box.service zivpn.service udp-custom.service badvpn-udpgw.service \
-            udpgw.service slowdns.service ragnar-wsproxy.service ragnar-landing.service ragnar-web.service; do
+            udpgw.service slowdns.service ragnar-slowdns-socks.service ragnar-wsproxy.service ragnar-landing.service ragnar-web.service; do
     registered "/etc/systemd/system/$unit" || continue
     managed_units+=("$unit")
     stop_unit "$unit"
