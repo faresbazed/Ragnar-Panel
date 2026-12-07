@@ -778,7 +778,7 @@ udpcustom_menu() {
 slowdns_build() {
     if [[ ! -x /usr/local/bin/dnstt-server ]]; then
         kv "Build" "Not installed · use 1 or 7" "$Y"
-    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4" ]]; then
+    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.1" ]]; then
         kv "Build" "Turbo v4 active (Adaptive EDNS)" "$G"
     elif [[ -f $1/.turbo_kcp_patched ]]; then
         kv "Build" "Turbo (older) · use 7 to upgrade" "$Y"

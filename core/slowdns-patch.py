@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4"
+TURBO_VERSION = "turbo-v4.1"
 
 
 def _sub_once(text, pattern, repl, label, flags=0):
@@ -202,9 +202,7 @@ def patch_main(text):
             "\t}\n"
             "\tclientMaxUDPMu.Unlock()\n"
             "\tif activeSess != nil {\n"
-            "\t\tif m := computeMaxEncodedPayload(size) - 2; m >= 80 {\n"
-            "\t\t\t_ = activeSess.SetMtu(m)\n"
-            "\t\t}\n"
+            "\t\t_ = activeSess.Close()\n"
             "\t}\n"
             "}\n\n"
             "func getClientMaxUDP(addr net.Addr) int {\n"

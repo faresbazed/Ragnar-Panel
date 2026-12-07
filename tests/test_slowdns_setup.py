@@ -20,7 +20,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4\n", target=""):
+                  existing=False, fail_insert=False, marker="turbo-v4.1\n", target=""):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -292,7 +292,7 @@ func main() {
             "conn.SetMtu(sessionMTU)",
             "registerClientSession(conn.RemoteAddr(), conn)",
             "unregisterClientSession(conn.RemoteAddr(), conn)",
-            "_ = activeSess.SetMtu(m)",
+            "_ = activeSess.Close()",
             "func adaptivePayloadLimit(",
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
             "setClientMaxUDP(clientID, respMaxUDP)",
