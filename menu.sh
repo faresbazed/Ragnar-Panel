@@ -97,8 +97,8 @@ kv() {
 # Format status values without changing underlying data.
 ui_fact_display() {
     case "$1" in
-        Online) printf '● Online' ;;
-        Offline) printf '○ Offline' ;;
+        Online|Active) printf '● %s' "$1" ;;
+        Offline|Inactive) printf '○ %s' "$1" ;;
         'No tunnel') printf '◌ No tunnel' ;;
         *) printf '%s' "$1" ;;
     esac
@@ -128,7 +128,7 @@ facts() {
         label=$1; value=$2; shift 2
         disp=${disps[idx]}; idx=$((idx + 1))
         case "$value" in
-            Online) style=$G ;; Offline) style=$R ;; 'No tunnel') style=$Y ;; *) style=$B ;;
+            Online|Active) style=$G ;; Offline|Inactive) style=$R ;; 'No tunnel') style=$Y ;; *) style=$B ;;
         esac
         if (( 2 + keylen + 2 + ${#disp} > UI_COLS )); then
             if (( pos > 0 )); then printf '\n'; pos=0; fi
@@ -305,23 +305,16 @@ atlas_readouts() {
 }
 
 atlas_services() {
-    local -a services=("$@")
-    local state i names count color
-    for state in Offline 'No tunnel' Online; do
-        names=''; count=0
-        for ((i=0; i<${#services[@]}; i+=2)); do
-            [[ ${services[i+1]} == "$state" ]] || continue
-            names="${names:+$names · }${services[i]}"; count=$((count+1))
-        done
-        (( count )) || continue
-        case $state in Offline) color=$R ;; Online) color=$G ;; *) color=$Y ;; esac
-        if (( 7 + ${#state} + ${#count} + ${#names} <= UI_COLS )); then
-            printf '  %s%s (%s)%s  %s\n' "$color$B" "$state" "$count" "$N" "$names"
-        else
-            paragraph "$state ($count)" "$color$B"
-            paragraph "$names" '' 4
-        fi
+    local -a inactive=() other=() active=()
+    while (( $# >= 2 )); do
+        case "$2" in
+            Offline) inactive+=("$1" Inactive) ;;
+            Online) active+=("$1" Active) ;;
+            *) other+=("$1" "$2") ;;
+        esac
+        shift 2
     done
+    facts "${inactive[@]}" "${other[@]}" "${active[@]}"
 }
 
 print_header() {

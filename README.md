@@ -8,8 +8,9 @@ together **without the ports fighting each other**.
 
 [Terminal preview](docs/look.txt) — the terminal uses one design, **Signal Atlas**,
 headed **Ragner VPS Panel**. Four readouts show accounts, online users, and daily
-and monthly transfer. Services that need attention appear first. Numbered sections
-organize each screen; enter the key beside an action (not the section number).
+and monthly transfer. Each service shows its own status, with inactive services
+first. Numbered sections organize each screen; enter the key beside an action
+(not the section number).
 Press **T · Appearance** to choose **Night** (graphite with mint signals, the
 default) or **Light** (ivory with deep teal). The choice is saved per user in
 `$XDG_CONFIG_HOME/ragnar/terminal-theme` (normally `~/.config/ragnar/`),

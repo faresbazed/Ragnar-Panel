@@ -206,8 +206,13 @@ if __name__ == '__main__':
             page = self.render("dashboard", width)
             for key, label in zip([*range(1, 15), "t", "x"], labels):
                 self.assertRegex(page, rf"\b{key} [›!‹]  {re.escape(label)}\b")
-            self.assertIn("Offline (1)  ZIVPN", page)
-            self.assertIn("No tunnel (1)  cloudflared", page)
+            services = page.split("03 / SERVICES", 1)[1].split("04 /", 1)[0]
+            self.assertRegex(services, r"ZIVPN +○ Inactive")
+            self.assertRegex(services, r"cloudflared +◌ No tunnel")
+            for name in ("Xray", "HAProxy", "Dropbear", "sing-box", "UDP Custom", "SSH WS",
+                         "WSS / SSL", "SlowDNS", "BadVPN", "Web panel", "DNS Router", "Slipstream"):
+                self.assertRegex(services, rf"{re.escape(name)} +● Active")
+            self.assertLess(services.index("ZIVPN"), services.index("Xray"))
             self.assertRegex(page, r"01 / SIGNAL READOUT")
             self.assertTrue(page.startswith("  Ragner VPS Panel"), page[:80])
             self.assertNotIn("Layout", page)
