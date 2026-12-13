@@ -92,6 +92,13 @@ with patch.object(ragnar.os, "access", return_value=True):
                         if i["tag"] == "vless-kcp")["streamSettings"]
         check(f"xray mKCP falls back to syntax variant {_idx} the core accepts",
               _got == {"network": "kcp", "security": "none", **_variants[_idx]}, str(_got))
+    with patch.object(ragnar, "_xray_accepts",
+                      side_effect=lambda st: "kcpSettings" not in st
+                      and st["finalmask"]["udp"][0]["type"] == "mkcp-legacy"), \
+            patch.object(ragnar, "_xray_version", return_value="26.6.1"):
+        _got = ragnar._kcp_stream_settings()["finalmask"]["udp"]
+    check("xray 26.6.1 gets the mkcp-legacy masks header-first",
+          _got == _variants[1]["finalmask"]["udp"][::-1], str(_got))
     with patch.object(ragnar, "_xray_accepts", return_value=False):
         _tags = [i["tag"] for i in ragnar.gen_xray_config()["inbounds"]]
     check("xray mKCP inbound is dropped when the core rejects every syntax",

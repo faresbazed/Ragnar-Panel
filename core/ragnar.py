@@ -420,6 +420,16 @@ def _xray_accepts(stream):
         return False
 
 
+def _xray_version():
+    try:
+        out = subprocess.run([XRAY_BIN, "version"], capture_output=True,
+                             text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    match = re.match(r"Xray (\d+(?:\.\d+)+)", out)
+    return match.group(1) if match else ""
+
+
 def _kcp_stream_settings():
     """Stream settings the installed Xray accepts, or None to leave mKCP out.
 
@@ -430,7 +440,11 @@ def _kcp_stream_settings():
                 for v in _kcp_stream_variants(_kcp_seed())]
     if not os.access(XRAY_BIN, os.X_OK):
         return variants[0]
-    return next((v for v in variants if _xray_accepts(v)), None)
+    chosen = next((v for v in variants if _xray_accepts(v)), None)
+    if chosen is variants[1] and _xray_version() == "26.6.1":
+        # The one release that applies the mkcp-legacy masks header-first.
+        chosen["finalmask"] = {"udp": chosen["finalmask"]["udp"][::-1]}
+    return chosen
 
 
 def _normalize_xray_uuid(value):
