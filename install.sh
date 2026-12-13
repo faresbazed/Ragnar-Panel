@@ -671,7 +671,7 @@ EOF
 # ---------------------------------------------------------------------
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
     for p in 22/tcp 80/tcp 443/tcp 109/tcp 143/tcp 53 53/udp 53/tcp 5667/udp \
-             36712/udp 6000:19999/udp 20000:65535/udp 8446/tcp 2053/tcp; do
+             36712/udp 6000:19999/udp 20000:65535/udp 8446/tcp 2053/tcp 2001/udp; do
         if ! ufw status 2>/dev/null | awk -v spec="$p" '$1 == spec {found=1} END {exit !found}'; then
             if ufw allow "$p" >/dev/null 2>&1; then
                 printf '%s\n' "$p" >> "$RAGNAR_STATE_DIR/ufw-added"
@@ -689,7 +689,7 @@ fi
 if iptables -S ufw-user-input >/dev/null 2>&1; then
     for spec in "tcp 22" "tcp 80" "tcp 443" "tcp 109" "tcp 143" \
                 "tcp 53" "udp 53" "udp 5667" "udp 36712" \
-                "tcp 8446" "tcp 2053"; do
+                "tcp 8446" "tcp 2053" "udp 2001"; do
         set -- $spec
         if ! iptables -C ufw-user-input -p "$1" --dport "$2" -j ACCEPT 2>/dev/null && \
            ! iptables -C ufw-user-input -p "$1" --dport "$2" -m comment --comment "$RAGNAR_FW_COMMENT" -j ACCEPT 2>/dev/null; then
@@ -777,6 +777,7 @@ atlas_field "5667/udp" "ZIVPN / redirects 6000-19999/udp"
 atlas_field "36712/udp" "UDP Custom / redirects 20000-65535/udp"
 atlas_field "7300" "BadVPN UDP gateway (loopback)"
 atlas_field "8446/tcp" "AnyTLS fallback"
+atlas_field "2001/udp" "VLESS mKCP (uTP header + seed)"
 atlas_rule
 atlas_field "Telegram" "@farisbazed"
 atlas_field "Channel" "https://t.me/ragnaresim"

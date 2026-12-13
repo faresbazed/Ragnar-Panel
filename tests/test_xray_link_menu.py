@@ -44,7 +44,7 @@ class TestXrayLinkMenu(unittest.TestCase):
 
     def test_browsing_cancel_and_invalid_choices_do_not_reveal_links(self):
         out = self.menu("xray_links", "demo\nbad\n\na\nn\n4\nb\n0\n")
-        for label in ("DIRECT", "CLOUDFLARE", "Fallback", "Reveal all 18 links", "VMess"):
+        for label in ("DIRECT", "CLOUDFLARE", "Fallback", "Reveal all 19 links", "VMess"):
             self.assertIn(label, out)
         self.assertNotIn("://", out)
         missing = self.menu("xray_links", "missing\n\n")

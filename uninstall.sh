@@ -134,7 +134,7 @@ if [ -r "$STATE_DIR/nat-interface" ]; then
     fi
 fi
 for spec in "tcp 22" "tcp 80" "tcp 443" "tcp 109" "tcp 143" \
-            "tcp 53" "udp 53" "udp 5667" "udp 36712" "tcp 8446" "tcp 2053"; do
+            "tcp 53" "udp 53" "udp 5667" "udp 36712" "tcp 8446" "tcp 2053" "udp 2001"; do
     set -- $spec
     delete_rule iptables filter ufw-user-input -p "$1" --dport "$2" \
         -m comment --comment ragnar-panel -j ACCEPT

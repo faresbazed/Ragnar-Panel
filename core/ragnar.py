@@ -68,6 +68,9 @@ BACKEND = {
     "anytls": 10006,     # sing-box (raw TLS, reached by SNI passthrough)
 }
 SS_METHOD = "2022-blake3-aes-128-gcm"
+# VLESS over mKCP: direct UDP, no TLS, uTP packet header + per-server seed.
+KCP_PORT = 2001
+KCP_HEADER = "utp"
 
 
 # --------------------------------------------------------------------------
@@ -372,6 +375,30 @@ def _ss_server_key():
     return key
 
 
+@account_transaction
+def _kcp_seed():
+    raw = _read_json(SETTINGS, {})
+    seed = raw.get("kcp_seed")
+    if not seed:
+        seed = str(_uuid.uuid4())
+        raw["kcp_seed"] = seed
+        _write_json(SETTINGS, raw)
+    return seed
+
+
+def _kcp_stream_settings():
+    seed = _kcp_seed()
+    return {
+        "network": "kcp", "security": "none",
+        # Xray < 26 reads header/seed here; newer cores only honour finalmask.
+        "kcpSettings": {"header": {"type": KCP_HEADER}, "seed": seed},
+        "finalmask": {"udp": [
+            {"type": "mkcp-legacy", "settings": {"value": seed}},
+            {"type": "mkcp-legacy", "settings": {"header": KCP_HEADER}},
+        ]},
+    }
+
+
 def _normalize_xray_uuid(value):
     if value is None or not str(value).strip():
         return None
@@ -544,6 +571,9 @@ def gen_xray_config():
             {"tag": "api", "listen": "127.0.0.1", "port": 10085,
              "protocol": "dokodemo-door", "settings": {"address": "127.0.0.1"}},
             inbound("vless-ws", "vless", BACKEND["vless"]),
+            inbound("vless-kcp", "vless", KCP_PORT,
+                    {"listen": "0.0.0.0",
+                     "streamSettings": _kcp_stream_settings()}),
             inbound("vmess-ws", "vmess", BACKEND["vmess"]),
             inbound("trojan-ws", "trojan", BACKEND["trojan"]),
             inbound("ss-ws", "ssws", BACKEND["ssws"]),
@@ -690,6 +720,13 @@ def links_for(name):
     out["AnyTLS · port 8446 (direct fallback)"] = {
         "ANYTLS": (f"anytls://{password}@{host}:8446?"
                    f"security=tls&sni={sni_host}&fp=chrome&alpn=h2#Ragnar-{name}-ANYTLS-8446"),
+    }
+    # mKCP is raw UDP: direct only, never through Cloudflare or HAProxy.
+    out[f"mKCP · port {KCP_PORT} (direct)"] = {
+        "VLESS": (f"vless://{u['uuid']}@{host}:{KCP_PORT}?"
+                  f"encryption=none&type=kcp&headerType={KCP_HEADER}"
+                  f"&seed={quote(_kcp_seed(), safe='')}&security=none"
+                  f"#Ragnar-{name}-VLESS-mKCP"),
     }
     return out
 
