@@ -16,11 +16,11 @@
   Disk    ███─────────  18 / 80 GiB (23%)
 
   03 / SERVICES  ───────────────────────────────────────────────────────────────
-  Offline (1)  ZIVPN
-  No tunnel (1)  cloudflared
-  Online (12)
-    Xray · HAProxy · Dropbear · sing-box · UDP Custom · SSH WS · WSS / SSL ·
-    SlowDNS · BadVPN · Web panel · DNS Router · Slipstream
+  ZIVPN        ○ Inactive    cloudflared  ◌ No tunnel   Xray         ● Active
+  HAProxy      ● Active      Dropbear     ● Active      sing-box     ● Active
+  UDP Custom   ● Active      SSH WS       ● Active      WSS / SSL    ● Active
+  SlowDNS      ● Active      BadVPN       ● Active      Web panel    ● Active
+  DNS Router   ● Active      Slipstream   ● Active
 
   04 / ACCOUNTS & ACCESS  ──────────────────────────────────────────────────────
    1 ›  SSH / SSL accounts                 2 ›  Xray accounts
