@@ -4,7 +4,7 @@
 
 A complete VPS panel in the style of the classic SSH/Xray autoscripts —
 one menu that runs SSH, WebSocket, SSL, Xray, Cloudflare, UDP and SlowDNS
-together **without the ports fighting each other**.
+together **without the ports fighting each other**. It includes terminal and web interfaces for managing these services.
 
 [Terminal preview](docs/look.txt) — the terminal uses one design, **Signal Atlas**,
 headed **Ragner VPS Panel**. Four readouts show accounts, online users, and daily
