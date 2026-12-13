@@ -18,6 +18,8 @@ independently of the web panel; an earlier Parchment choice opens as Light and
 other earlier palettes open as Night.
 Use `NO_COLOR=1 menu` for unstyled output without changing your preference.
 
+The web dashboard reports the status of each service separately.
+
 ## Install
 
 Fresh **Ubuntu 22.04 / 24.04** or **Debian 11 / 12**, as root:
