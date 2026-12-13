@@ -125,6 +125,7 @@ delete_rule() {
     while "$binary" -t "$table" -D "$chain" "$@" 2>/dev/null; do :; done
 }
 delete_rule iptables nat PREROUTING -p tcp --dport 8446 -m comment --comment ragnar-panel -j REDIRECT --to-ports 10006
+delete_rule iptables nat PREROUTING -p udp --dport 2001 -m comment --comment ragnar-panel -j REDIRECT --to-ports 2001
 delete_rule iptables nat PREROUTING -p udp --dport 6000:19999 -m comment --comment ragnar-panel -j REDIRECT --to-ports 5667
 delete_rule iptables nat PREROUTING -p udp --dport 20000:65535 -m comment --comment ragnar-panel -j REDIRECT --to-ports 36712
 if [ -r "$STATE_DIR/nat-interface" ]; then
@@ -134,7 +135,7 @@ if [ -r "$STATE_DIR/nat-interface" ]; then
     fi
 fi
 for spec in "tcp 22" "tcp 80" "tcp 443" "tcp 109" "tcp 143" \
-            "tcp 53" "udp 53" "udp 5667" "udp 36712" "tcp 8446" "tcp 2053"; do
+            "tcp 53" "udp 53" "udp 5667" "udp 36712" "tcp 8446" "tcp 2053" "udp 2001"; do
     set -- $spec
     delete_rule iptables filter ufw-user-input -p "$1" --dport "$2" \
         -m comment --comment ragnar-panel -j ACCEPT

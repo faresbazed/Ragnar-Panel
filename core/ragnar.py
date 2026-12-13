@@ -68,6 +68,9 @@ BACKEND = {
     "anytls": 10006,     # sing-box (raw TLS, reached by SNI passthrough)
 }
 SS_METHOD = "2022-blake3-aes-128-gcm"
+# VLESS over mKCP: direct UDP, no TLS, uTP packet header + per-server seed.
+KCP_PORT = 2001
+KCP_HEADER = "utp"
 
 
 # --------------------------------------------------------------------------
@@ -372,6 +375,78 @@ def _ss_server_key():
     return key
 
 
+@account_transaction
+def _kcp_seed():
+    raw = _read_json(SETTINGS, {})
+    seed = raw.get("kcp_seed")
+    if not seed:
+        seed = str(_uuid.uuid4())
+        raw["kcp_seed"] = seed
+        _write_json(SETTINGS, raw)
+    return seed
+
+
+XRAY_BIN = os.environ.get("RAGNAR_XRAY_BIN", "/usr/local/bin/xray")
+
+
+def _kcp_stream_variants(seed):
+    """mKCP header/seed syntax changed three times across Xray releases."""
+    legacy_keys = {"header": {"type": KCP_HEADER}, "seed": seed}
+    legacy_masks = [{"type": "mkcp-legacy", "settings": {"value": seed}},
+                    {"type": "mkcp-legacy", "settings": {"header": KCP_HEADER}}]
+    return [
+        # Xray < 26 reads kcpSettings; the newest cores ignore it and read the masks.
+        {"kcpSettings": legacy_keys, "finalmask": {"udp": legacy_masks}},
+        # Cores that reject the removed kcpSettings keys but know mkcp-legacy.
+        {"finalmask": {"udp": legacy_masks}},
+        # First finalmask generation (26.2.x): separate mask types, header first.
+        {"finalmask": {"udp": [
+            {"type": f"header-{KCP_HEADER}"},
+            {"type": "mkcp-aes128gcm", "settings": {"password": seed}}]}},
+    ]
+
+
+def _xray_accepts(stream):
+    probe = {"inbounds": [{"listen": "127.0.0.1", "port": KCP_PORT, "protocol": "vless",
+                           "settings": {"clients": [], "decryption": "none"},
+                           "streamSettings": stream}],
+             "outbounds": [{"protocol": "freedom"}]}
+    try:
+        return subprocess.run(
+            [XRAY_BIN, "run", "-test", "-config", "stdin:"],
+            input=json.dumps(probe), text=True, timeout=15,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _xray_version():
+    try:
+        out = subprocess.run([XRAY_BIN, "version"], capture_output=True,
+                             text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    match = re.match(r"Xray (\d+(?:\.\d+)+)", out)
+    return match.group(1) if match else ""
+
+
+def _kcp_stream_settings():
+    """Stream settings the installed Xray accepts, or None to leave mKCP out.
+
+    An unsupported form makes Xray reject the whole config, which would take
+    the WebSocket inbounds down with it.
+    """
+    variants = [{"network": "kcp", "security": "none", **v}
+                for v in _kcp_stream_variants(_kcp_seed())]
+    if not os.access(XRAY_BIN, os.X_OK):
+        return variants[0]
+    chosen = next((v for v in variants if _xray_accepts(v)), None)
+    if chosen is variants[1] and _xray_version() == "26.6.1":
+        # The one release that applies the mkcp-legacy masks header-first.
+        chosen["finalmask"] = {"udp": chosen["finalmask"]["udp"][::-1]}
+    return chosen
+
+
 def _normalize_xray_uuid(value):
     if value is None or not str(value).strip():
         return None
@@ -562,6 +637,11 @@ def gen_xray_config():
         "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}},
                    "system": {"statsInboundUplink": True, "statsInboundDownlink": True}},
     }
+    kcp_stream = _kcp_stream_settings()
+    if kcp_stream:
+        config["inbounds"].insert(2, inbound(
+            "vless-kcp", "vless", KCP_PORT,
+            {"listen": "0.0.0.0", "streamSettings": kcp_stream}))
     return config
 
 
@@ -690,6 +770,13 @@ def links_for(name):
     out["AnyTLS · port 8446 (direct fallback)"] = {
         "ANYTLS": (f"anytls://{password}@{host}:8446?"
                    f"security=tls&sni={sni_host}&fp=chrome&alpn=h2#Ragnar-{name}-ANYTLS-8446"),
+    }
+    # mKCP is raw UDP: direct only, never through Cloudflare or HAProxy.
+    out[f"mKCP · port {KCP_PORT} (direct)"] = {
+        "VLESS": (f"vless://{u['uuid']}@{host}:{KCP_PORT}?"
+                  f"encryption=none&type=kcp&headerType={KCP_HEADER}"
+                  f"&seed={quote(_kcp_seed(), safe='')}&security=none"
+                  f"#Ragnar-{name}-VLESS-mKCP"),
     }
     return out
 

@@ -75,7 +75,8 @@ esac''')
         settings = {"domain": "example.test", "ns": "ns.example.test",
                     "slowdns_pubkey": "public", "slowdns_mtu": 1200,
                     "slowdns_resolver": "192.0.2.53", "slowdns_target": 109,
-                    "ss_server_key": "existing", "custom": {"extra": [1, 2]}}
+                    "ss_server_key": "existing", "kcp_seed": "existing-seed",
+                    "custom": {"extra": [1, 2]}}
         users = {"live": {"password": "test", "expiry": "2099-01-01"},
                  "locked": {"password": "off", "expiry": "2099-01-01", "enabled": False}}
         self.saved = {

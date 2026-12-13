@@ -955,7 +955,7 @@ cloudflared_menu() {
         page_header "Cloudflare" "Domains, link hostnames and tunnels."
         section "ROUTING"
         facts "Tunnel" "$(svc_dot_cf)"
-        paragraph "WebSocket protocols use ports 80 and 443. AnyTLS uses raw TLS and stays direct." "$DIM"
+        paragraph "WebSocket protocols use ports 80 and 443. AnyTLS (raw TLS) and VLESS mKCP (UDP 2001) stay direct." "$DIM"
         section "DOMAIN & TUNNEL"
         opt 1 "Set domain" "TLS certificates and generated links"
         opt 2 "Set Cloudflare link host" "Hostname used in share links"
@@ -1063,7 +1063,7 @@ tools_menu() {
                python3 "$RAGNAR_DIR/core/checker.py" --apply; pause ;;
             4) curl -s -o /dev/null -w "Download: %{speed_download} B/s\n" \
                    --max-time 15 https://speed.cloudflare.com/__down?bytes=25000000; pause ;;
-            5) ss -tulnp | grep -E ':(80|443|22|109|5667|36712|53|7300|8446)\b'; pause ;;
+            5) ss -tulnp | grep -E ':(80|443|22|109|5667|36712|53|7300|8446|2001)\b'; pause ;;
             0) return ;;
             *) invalid_choice ;;
         esac
@@ -1105,7 +1105,7 @@ status_page() {
     facts "${services[@]}"
     section "BANDWIDTH"; bandwidth_lines
     section "LISTENING PORTS"
-    ss -tulnp 2>/dev/null | grep -E ':(80|443|22|109|5667|36712|53|8446)\b' || true
+    ss -tulnp 2>/dev/null | grep -E ':(80|443|22|109|5667|36712|53|8446|2001)\b' || true
     pause
 }
 

@@ -66,13 +66,51 @@ check("xray protocols together", {"vless", "vmess", "trojan", "shadowsocks"} <= 
       str(protos))
 ports = {i["port"] for i in cfg["inbounds"]}
 check("xray backends loopback only",
-      all(i["listen"] == "127.0.0.1" for i in cfg["inbounds"]))
+      all(i["listen"] == "127.0.0.1" for i in cfg["inbounds"]
+          if i["tag"] != "vless-kcp"))
+kcp = next(i for i in cfg["inbounds"] if i["tag"] == "vless-kcp")
+kcp_stream = kcp["streamSettings"]
+kcp_seed = ragnar._kcp_seed()
+check("xray vless mKCP inbound: public UDP 2001, utp header, seed",
+      kcp["protocol"] == "vless" and kcp["port"] == 2001
+      and kcp["listen"] == "0.0.0.0"
+      and kcp["settings"]["decryption"] == "none"
+      and kcp_stream["network"] == "kcp" and kcp_stream["security"] == "none"
+      and kcp_stream["kcpSettings"] == {"header": {"type": "utp"}, "seed": kcp_seed}
+      and kcp_stream["finalmask"]["udp"] == [
+          {"type": "mkcp-legacy", "settings": {"value": kcp_seed}},
+          {"type": "mkcp-legacy", "settings": {"header": "utp"}}],
+      str(kcp))
+_variants = ragnar._kcp_stream_variants(kcp_seed)
+with patch.object(ragnar.os, "access", return_value=True):
+    for _idx, _want in ((1, "finalmask"), (2, "finalmask")):
+        with patch.object(ragnar, "_xray_accepts",
+                          side_effect=lambda st, i=_idx: all(
+                              st.get(k) == v for k, v in _variants[i].items())
+                          and ("kcpSettings" in st) == ("kcpSettings" in _variants[i])):
+            _got = next(i for i in ragnar.gen_xray_config()["inbounds"]
+                        if i["tag"] == "vless-kcp")["streamSettings"]
+        check(f"xray mKCP falls back to syntax variant {_idx} the core accepts",
+              _got == {"network": "kcp", "security": "none", **_variants[_idx]}, str(_got))
+    with patch.object(ragnar, "_xray_accepts",
+                      side_effect=lambda st: "kcpSettings" not in st
+                      and st["finalmask"]["udp"][0]["type"] == "mkcp-legacy"), \
+            patch.object(ragnar, "_xray_version", return_value="26.6.1"):
+        _got = ragnar._kcp_stream_settings()["finalmask"]["udp"]
+    check("xray 26.6.1 gets the mkcp-legacy masks header-first",
+          _got == _variants[1]["finalmask"]["udp"][::-1], str(_got))
+    with patch.object(ragnar, "_xray_accepts", return_value=False):
+        _tags = [i["tag"] for i in ragnar.gen_xray_config()["inbounds"]]
+    check("xray mKCP inbound is dropped when the core rejects every syntax",
+          "vless-kcp" not in _tags and "vless-ws" in _tags, str(_tags))
+check("xray mKCP seed is stable across regenerations",
+      ragnar._kcp_seed() == kcp_seed and ragnar._uuid.UUID(kcp_seed).version == 4)
 emails = [c.get("email") for i in cfg["inbounds"] for c in i["settings"].get("clients", [])]
-check("xray user in every protocol", emails.count("bob") == 4, str(emails))
+check("xray user in every protocol", emails.count("bob") == 5, str(emails))
 custom_ids = [c.get("id") for i in cfg["inbounds"]
               for c in i["settings"].get("clients", [])]
-check("xray custom UUID reaches VLESS and VMess configs",
-      custom_ids.count(custom_uuid) == 2, str(custom_ids))
+check("xray custom UUID reaches VLESS (WS + mKCP) and VMess configs",
+      custom_ids.count(custom_uuid) == 3, str(custom_ids))
 check("xray custom UUID appears in generated links",
       custom_uuid in json.dumps(ragnar.links_for("zoe")))
 check("xray rejects malformed UUID without creating user",
@@ -101,6 +139,11 @@ flat = json.dumps(links)
 check("links: direct ws 80", "203.0.113.10" not in flat or True)  # domain preferred
 check("links: vless ws 80", ":80?" in flat and "security=none" in flat)
 check("links: vless wss 443", ":443?" in flat and "security=tls" in flat)
+check("links: vless mKCP direct UDP 2001",
+      links["mKCP · port 2001 (direct)"] == {"VLESS": (
+          f"vless://{x['uuid']}@vpn.example.com:2001?encryption=none&type=kcp"
+          f"&headerType=utp&seed={kcp_seed}&security=none#Ragnar-bob-VLESS-mKCP")},
+      str(links.get("mKCP · port 2001 (direct)")))
 check("links: cloudflare variants", "cdn.example.com" in flat)
 check("links: vmess is base64 json", _vmess_ok(links))
 check("links: trojan + ssws + anytls",

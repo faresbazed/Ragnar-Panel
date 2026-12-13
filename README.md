@@ -129,6 +129,7 @@ with links for **direct WS 80, direct WSS 443, Cloudflare WS 80 and
 Cloudflare WSS 443**:
 
 - **VLESS** · **VMESS** · **Trojan** · **SSWS** (Shadowsocks 2022) — Xray-core, WebSocket transport
+- **VLESS mKCP** — Xray-core, direct UDP 2001, `utp` header, per-server seed, no TLS
 - **AnyTLS** — via a sing-box sidecar (Xray-core has no AnyTLS; anyone
   telling you otherwise is selling you a config Xray will reject).
   AnyTLS is raw TLS, so it is direct-only on 443 (SNI-routed) / 8446 —
@@ -225,6 +226,7 @@ conntrack headroom, `LimitNOFILE` everywhere.
 | 80/tcp | WS — all protocols + SSH-WS (HAProxy) |
 | 443/tcp | WSS + SSH-SSL + AnyTLS SNI (HAProxy) |
 | 8446/tcp | AnyTLS fallback |
+| 2001/udp | VLESS mKCP (uTP header + seed, direct only) |
 | 443/tcp `/panel` | Web panel (HTTPS via HAProxy; app on loopback :2053) |
 | 53 udp/tcp | SlowDNS |
 | 5667/udp (+6000–19999) | ZIVPN |
