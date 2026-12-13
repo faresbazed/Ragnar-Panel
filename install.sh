@@ -504,6 +504,12 @@ if ! iptables -t nat -C PREROUTING -p udp --dport 6000:19999 -j REDIRECT --to-po
     iptables -t nat -A PREROUTING -p udp --dport 6000:19999 -m comment --comment "$RAGNAR_FW_COMMENT" -j REDIRECT --to-ports 5667
 fi
 
+# VLESS mKCP listens on UDP 2001. Pin the port ahead of udp-custom's own
+# catch-all 1:65535 DNAT so Xray, not UDP Custom, receives it.
+if ! iptables -t nat -C PREROUTING -p udp --dport 2001 -m comment --comment "$RAGNAR_FW_COMMENT" -j REDIRECT --to-ports 2001 2>/dev/null; then
+    iptables -t nat -I PREROUTING -p udp --dport 2001 -m comment --comment "$RAGNAR_FW_COMMENT" -j REDIRECT --to-ports 2001
+fi
+
 # ---------------------------------------------------------------------
 # UDP Custom (ePro binary, checksum-verified) + badvpn-udpgw
 # ---------------------------------------------------------------------

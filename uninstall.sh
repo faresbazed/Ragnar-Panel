@@ -125,6 +125,7 @@ delete_rule() {
     while "$binary" -t "$table" -D "$chain" "$@" 2>/dev/null; do :; done
 }
 delete_rule iptables nat PREROUTING -p tcp --dport 8446 -m comment --comment ragnar-panel -j REDIRECT --to-ports 10006
+delete_rule iptables nat PREROUTING -p udp --dport 2001 -m comment --comment ragnar-panel -j REDIRECT --to-ports 2001
 delete_rule iptables nat PREROUTING -p udp --dport 6000:19999 -m comment --comment ragnar-panel -j REDIRECT --to-ports 5667
 delete_rule iptables nat PREROUTING -p udp --dport 20000:65535 -m comment --comment ragnar-panel -j REDIRECT --to-ports 36712
 if [ -r "$STATE_DIR/nat-interface" ]; then
