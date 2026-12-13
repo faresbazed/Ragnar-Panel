@@ -81,6 +81,21 @@ check("xray vless mKCP inbound: public UDP 2001, utp header, seed",
           {"type": "mkcp-legacy", "settings": {"value": kcp_seed}},
           {"type": "mkcp-legacy", "settings": {"header": "utp"}}],
       str(kcp))
+_variants = ragnar._kcp_stream_variants(kcp_seed)
+with patch.object(ragnar.os, "access", return_value=True):
+    for _idx, _want in ((1, "finalmask"), (2, "finalmask")):
+        with patch.object(ragnar, "_xray_accepts",
+                          side_effect=lambda st, i=_idx: all(
+                              st.get(k) == v for k, v in _variants[i].items())
+                          and ("kcpSettings" in st) == ("kcpSettings" in _variants[i])):
+            _got = next(i for i in ragnar.gen_xray_config()["inbounds"]
+                        if i["tag"] == "vless-kcp")["streamSettings"]
+        check(f"xray mKCP falls back to syntax variant {_idx} the core accepts",
+              _got == {"network": "kcp", "security": "none", **_variants[_idx]}, str(_got))
+    with patch.object(ragnar, "_xray_accepts", return_value=False):
+        _tags = [i["tag"] for i in ragnar.gen_xray_config()["inbounds"]]
+    check("xray mKCP inbound is dropped when the core rejects every syntax",
+          "vless-kcp" not in _tags and "vless-ws" in _tags, str(_tags))
 check("xray mKCP seed is stable across regenerations",
       ragnar._kcp_seed() == kcp_seed and ragnar._uuid.UUID(kcp_seed).version == 4)
 emails = [c.get("email") for i in cfg["inbounds"] for c in i["settings"].get("clients", [])]
