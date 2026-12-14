@@ -517,14 +517,22 @@ ragnar_backup_file /usr/local/bin/udp-custom || die "Cannot preserve existing UD
 if [ "$ARCH" = x86_64 ]; then
     if [ "$IS_UPDATE" = 1 ] && [ -x /usr/local/bin/udp-custom ] && [ "${RAGNAR_FORCE_BINS:-0}" != "1" ]; then
         log "Keeping existing udp-custom binary"
-    elif fetch_bin https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-amd64 \
-            /usr/local/bin/udp-custom; then
-        echo "2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636  /usr/local/bin/udp-custom" \
-            | sha256sum -c - >/dev/null 2>&1 \
-            || warn "udp-custom checksum differs from the pinned upstream hash - keeping the binary, verify upstream before trusting it"
-        chmod +x /usr/local/bin/udp-custom
     else
-        warn "udp-custom download failed"
+        UDP_CUSTOM_TMP=/usr/local/bin/udp-custom.tmp.$$
+        if wget -q https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-amd64 \
+                -O "$UDP_CUSTOM_TMP"; then
+            if echo "2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636  $UDP_CUSTOM_TMP" \
+                    | sha256sum -c - >/dev/null 2>&1; then
+                chmod +x "$UDP_CUSTOM_TMP" && mv -f "$UDP_CUSTOM_TMP" /usr/local/bin/udp-custom \
+                    || { rm -f "$UDP_CUSTOM_TMP"; warn "Could not install verified udp-custom binary"; }
+            else
+                rm -f "$UDP_CUSTOM_TMP"
+                warn "udp-custom checksum differs from the pinned upstream hash - download rejected; existing binary preserved"
+            fi
+        else
+            rm -f "$UDP_CUSTOM_TMP"
+            warn "udp-custom binary download failed"
+        fi
     fi
 fi
 ragnar_backup_file /etc/systemd/system/udp-custom.service || die "Cannot preserve existing UDP Custom service"

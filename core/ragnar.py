@@ -150,8 +150,9 @@ def _atomic_json(path, rendered, mode=None):
 
 
 def _write_json(path, data):
-    _atomic_json(path, json.dumps(data, indent=2, sort_keys=True),
-                 mode=0o600 if path == SETTINGS else None)
+    # Account databases and settings contain reusable credentials. Keep
+    # every JSON state file private, regardless of the caller's umask.
+    _atomic_json(path, json.dumps(data, indent=2, sort_keys=True), mode=0o600)
 
 
 def _write_json_if_changed(path, data):
