@@ -140,6 +140,9 @@ ensure_go() {
     if ! go_is_new_enough "$go_bin" && [ -x /usr/local/go-1.22/bin/go ]; then
         go_bin=/usr/local/go-1.22/bin/go
     fi
+    if ! go_is_new_enough "$go_bin" && [ -x /usr/local/lib/ragnar/go1.24.4/bin/go ]; then
+        go_bin=/usr/local/lib/ragnar/go1.24.4/bin/go
+    fi
     if ! go_is_new_enough "$go_bin"; then
         command -v git >/dev/null 2>&1 || \
             apt-get install -y -q git >>"$BUILD_LOG" 2>&1 || true
@@ -148,17 +151,20 @@ ensure_go() {
     fi
     if ! go_is_new_enough "$go_bin"; then
         case "$(uname -m)" in aarch64|arm64) ga=arm64 ;; *) ga=amd64 ;; esac
-        if wget -q "https://go.dev/dl/go1.24.4.linux-${ga}.tar.gz" \
-                -O /tmp/go.tgz >>"$BUILD_LOG" 2>&1 && \
-           rm -rf /usr/local/go-1.22 /usr/local/go && \
-           tar -C /usr/local -xzf /tmp/go.tgz >>"$BUILD_LOG" 2>&1 && \
-           mv /usr/local/go /usr/local/go-1.22; then
-            go_bin=/usr/local/go-1.22/bin/go
+        go_stage=$(mktemp -d /usr/local/lib/.ragnar-go.XXXXXX 2>>"$BUILD_LOG")
+        if [ -n "$go_stage" ] && \
+           wget -q "https://go.dev/dl/go1.24.4.linux-${ga}.tar.gz" \
+                -O "$go_stage/go.tgz" >>"$BUILD_LOG" 2>&1 && \
+           tar -C "$go_stage" -xzf "$go_stage/go.tgz" >>"$BUILD_LOG" 2>&1 && \
+           mkdir -p /usr/local/lib/ragnar && \
+           [ ! -e /usr/local/lib/ragnar/go1.24.4 ] && \
+           mv "$go_stage/go" /usr/local/lib/ragnar/go1.24.4; then
+            go_bin=/usr/local/lib/ragnar/go1.24.4/bin/go
             if command -v ragnar_mark_installed >/dev/null 2>&1; then
-                ragnar_mark_installed go-1.22 || true
+                ragnar_mark_installed go-ragnar-1.24.4 || true
             fi
         fi
-        rm -f /tmp/go.tgz
+        [ -z "$go_stage" ] || rm -rf "$go_stage"
     fi
     go_is_new_enough "$go_bin" && { echo "$go_bin"; return 0; }
     return 1

@@ -348,6 +348,10 @@ if ! sister_panel_present; then
     if installed_by_ragnar go-1.22; then
         rm -rf /usr/local/go-1.22 || die "Cannot remove Go toolchain; state retained."
     fi
+    if installed_by_ragnar go-ragnar-1.24.4; then
+        rm -rf /usr/local/lib/ragnar/go1.24.4 || die "Cannot remove Ragnar Go toolchain; state retained."
+        rmdir /usr/local/lib/ragnar 2>/dev/null || true
+    fi
 fi
 
 # Units removed above may still be linked from *.wants directories.

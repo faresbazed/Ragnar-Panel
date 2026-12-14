@@ -173,7 +173,7 @@ conntrack headroom, `LimitNOFILE` everywhere.
   integrated by `core/slowdns-setup.sh` (their verbatim script is
   kept at `core/ragnar-slowdns-setup` for reference): turbo-patched
   dnstt-server build (KCP `SetNoDelay(1, 10, 2, 1)` +
-  `SetWindowSize(1024, 1024)`, turbotunnel `QueueSize = 1024`,
+  `SetWindowSize(2048, 2048)`, turbotunnel `QueueSize = 2048`,
   smux buffers 4 MB), their NAT cleanup/assert block, Cloudflare
   API provisioning and unit shape — with this panel's settings.json
   as the config store, keys in `/etc/ragnar/slowdns/`, and their
@@ -211,7 +211,8 @@ conntrack headroom, `LimitNOFILE` everywhere.
   this browser and does not change the terminal's appearance.
 - `https://<your-domain>/panel` — username/password login (PBKDF2,
   lockout after failed attempts), served with the panel's own domain
-  certificate by `ragnar-web.service`
+  certificate by `ragnar-web.service`; the plaintext port 80 ingress is
+  reserved for tunnel traffic and does not route to the login panel.
 - Dashboard (server info, measured bandwidth, user totals, online,
   service status), SSH / Xray / ZIVPN user management, Xray links with
   copy buttons, service restarts, SlowDNS info, password change
