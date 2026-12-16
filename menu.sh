@@ -818,15 +818,15 @@ PY
         local backend_lbl="SSH"
         [[ "$target" == "1080" ]] && backend_lbl="SOCKS5"
         facts "Ingress" "UDP :53" "DNSTT" "127.0.0.1:5300" "$backend_lbl" "127.0.0.1:$target"
-        paragraph "Turbo v4 adapts per-resolver EDNS automatically (no FORMERR). Use 1452 for max speed or 1232 for strict paths." "$DIM"
+        paragraph "Changing the server settings or restarting disconnects active clients." "$DIM"
         section "CONFIGURATION"
         opt 1 "Set nameserver & start" "Optional Cloudflare DNS records"
         opt 2 "Run diagnostics" "Check UDP listener and NS delegation"
         opt 3 "Change backend" "SSH :22, Dropbear :109, or SOCKS5 :1080"
-        opt 4 "Set resolver" "Choose the upstream DNS resolver"
-        opt 5 "Set MTU" "1452 adaptive max or 1232 conservative"
+        opt 4 "Set resolver" "Save the client resolver"
+        opt 5 "Set MTU" "Enter keeps the current value"
         opt 6 "Replace server keys" "Generate a new key pair" warn
-        opt 7 "Apply Turbo preset" "Turbo v4, adaptive MTU 1452, fast backend"
+        opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
         section "SERVICE"
         opt 8 "Restart SlowDNS" "Restart with the current settings"
         opt 9 "Stop & disable SlowDNS" "Disable automatic startup" warn
@@ -837,11 +837,11 @@ PY
             1) read -rp "Nameserver (e.g. ns.yourdomain.com): " v
                [ -z "$v" ] && { echo "Nameserver cannot be empty"; pause; continue; }
                read -rsp "Cloudflare API token (optional, Enter to skip): " tok; echo
-               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$v" "$tok" "$mtu" "" "$target"
+               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$v" "$tok"
                pause ;;
             2) echo "1. dnstt listener on UDP 5300:"
                if ss -ulnp | grep -q ":5300"; then echo "   OK - listening"
-               else echo "   NOT listening - restarting via setup"; RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$ns" "" "$mtu" "" "$target"; fi
+               else echo "   NOT listening - check service status"; fi
                echo "2. NS delegation for ${ns:-<unset>} (via Google DNS):"
                if [ -n "$ns" ]; then
                    curl -fsSL "https://dns.google/resolve?name=${ns}&type=NS" 2>/dev/null | python3 -c "
@@ -858,34 +858,36 @@ except Exception:
             3) page_header "SlowDNS backend"; section "BACKENDS"
                opt 1 "OpenSSH :22" "Standard SSH tunnel"
                opt 2 "Dropbear :109" "Lighter SSH handshake"
-               opt 3 "Direct SOCKS5 :1080" "Fastest · skips double SSH encryption (for SOCKS5 clients)"
+               opt 3 "Direct SOCKS5 :1080" "For SOCKS5 clients"
                read -rp "Choice [1-3]: " b
                case "$b" in
+                   1) t=22 ;;
                    2) t=109 ;;
                    3) t=1080 ;;
-                   *) t=22 ;;
+                   *) invalid_choice; continue ;;
                esac
-               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$ns" "" "$mtu" "" "$t"
-               echo "Backend now 127.0.0.1:$t"; pause ;;
+               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "" "" "$t"
+               pause ;;
             4) read -rp "Resolver IP (e.g. 8.8.8.8, 1.1.1.1, or this server's IP): " v
-               [ -n "$v" ] && RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$ns" "" "$mtu" "$v" "$target"
+               [ -n "$v" ] && RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "" "$v"
                pause ;;
-            5) read -rp "MTU ceiling (1452 = adaptive max [recommended], 1232 = conservative, 512 = strict): " v
-               v=${v:-1452}
-               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$ns" "" "$v" "" "$target"
+            5) read -rp "MTU ceiling [keep $mtu]: " v
+               [ -n "$v" ] && RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "$v"
                pause ;;
-            6) rm -f "$SD/server.key" "$SD/server.pub" /etc/vps-panel/slowdns/server.key /etc/vps-panel/slowdns/server.pub
-               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh"
-               echo "New public key: $(cat "$SD/server.pub" 2>/dev/null)"
+            6) RAGNAR_SLOWDNS_ROTATE=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" &&
+                   echo "New public key: $(cat "$SD/server.pub" 2>/dev/null)"
                pause ;;
-            7) rm -f /usr/local/bin/dnstt-server "$SD/.turbo_kcp_patched" /etc/vps-panel/slowdns/.turbo_kcp_patched
-               local turbo_target="$target"
-               [[ "$turbo_target" == "1080" ]] || turbo_target="109"
-               RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "$ns" "" "1452" "" "$turbo_target"
-               echo "Turbo v4 preset applied: rebuilt binary, adaptive MTU 1452, backend 127.0.0.1:$turbo_target"
+            7) RAGNAR_SLOWDNS_REBUILD=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" ||
+                   echo "SlowDNS rebuild or setup failed"
                pause ;;
-            8) [[ "$target" == "1080" ]] && systemctl restart ragnar-slowdns-socks 2>/dev/null || true
-               systemctl restart slowdns; echo restarted; pause ;;
+            8) if [[ "$target" == "1080" ]] && ! systemctl restart ragnar-slowdns-socks; then
+                   echo "SOCKS5 backend restart failed"
+               elif systemctl restart slowdns; then
+                   echo restarted
+               else
+                   echo "SlowDNS restart failed"
+               fi
+               pause ;;
             9) systemctl stop slowdns ragnar-slowdns-socks 2>/dev/null || true
                systemctl disable slowdns ragnar-slowdns-socks 2>/dev/null || true
                echo stopped; pause ;;

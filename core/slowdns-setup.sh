@@ -16,7 +16,7 @@
 #     ragnar-slowdns-socks.service) to avoid double SSH encryption
 #   * their sysctl UDP buffer step, their NAT cleanup/assert block
 #     (IPv4 + IPv6), their Cloudflare API auto-provisioning,
-#     their systemd unit shape (Nice -15, -mtu, NAT ExecStartPre)
+#     their systemd unit shape (-mtu, NAT ExecStartPre)
 # What integration changed (plumbing only, no behaviour change):
 #   * config lives in THIS panel's settings.json (keys: ns,
 #     slowdns_mtu, slowdns_resolver, slowdns_target) and keys in
@@ -26,13 +26,7 @@
 #   * their sshd_config rewrite step is NOT run here - this panel
 #     manages its SSH config itself (both target boxes already carry
 #     the same effective values from the verbatim install).
-#   * default MTU is 1232 (their fast default). Do NOT raise it
-#     blindly: the server -mtu is also the minimum EDNS payload size
-#     demanded from requesters, and a real carrier path was measured
-#     advertising 1395 bytes - MTU 1400 made the server FORMERR-reject
-#     the app's own requests and sessions dropped every minute
-#     (box 2 journal, 2026-11-13). 1400 stays available in the menu
-#     for paths that can carry it.
+#   * keep the operator's saved settings across upgrades and rebuilds.
 #
 # Usage: slowdns-setup.sh [NS] [CF_TOKEN] [MTU] [RESOLVER] [TARGET]
 # (same argument order as the other panel's ragnar-slowdns-setup;
@@ -43,14 +37,16 @@ set -uo pipefail
 BASE="${RAGNAR_DIR:-/etc/ragnar}"
 SD_DIR="$BASE/slowdns"
 THEIR_DIR="/etc/vps-panel/slowdns"
-SETTINGS="$BASE/settings.json"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
 TURBO_VERSION="turbo-v4.1"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 SOCKS_UNIT=/etc/systemd/system/ragnar-slowdns-socks.service
+UNIT=/etc/systemd/system/slowdns.service
 SOCKS_SCRIPT="$BASE/core/slowdns-socks.py"
-mkdir -p "$SD_DIR" "$THEIR_DIR"
+mkdir -p "$SD_DIR" "$THEIR_DIR" || exit 1
+exec 8>"$SD_DIR/.setup.lock" || exit 1
+flock -n 8 || { echo "[slowdns-setup] setup already in progress" >&2; exit 1; }
 
 # The SlowDNS binary and unit may also be used by the sister panel. Snapshot
 # them once so uninstall can restore the pre-Ragnar version rather than
@@ -59,7 +55,7 @@ if [ -r "$BASE/core/install-state.sh" ]; then
     . "$BASE/core/install-state.sh"
     ragnar_state_init || { echo "[slowdns-setup] cannot create installer state directory" >&2; exit 1; }
     ragnar_backup_file "$BIN" || { echo "[slowdns-setup] cannot preserve existing dnstt-server" >&2; exit 1; }
-    ragnar_backup_file /etc/systemd/system/slowdns.service || {
+    ragnar_backup_file "$UNIT" || {
         echo "[slowdns-setup] cannot preserve existing SlowDNS service" >&2; exit 1;
     }
     ragnar_backup_file "$SOCKS_UNIT" || {
@@ -74,16 +70,6 @@ fi
 
 say() { echo "[slowdns-setup] $*"; }
 
-get_setting() { # key default
-    python3 - "$SETTINGS" "$1" "$2" <<'PY'
-import json, os, sys
-p, key, default = sys.argv[1], sys.argv[2], sys.argv[3]
-s = json.load(open(p)) if os.path.exists(p) else {}
-v = s.get(key)
-print(default if v is None or v == "" else v)
-PY
-}
-
 # Adopt the other panel's keypair if it exists and ours does not
 # (keeps the live SlowDNS identity across the integration).
 for f in server.key server.pub; do
@@ -94,11 +80,20 @@ done
 
 CF_TOKEN="${2:-}"
 state_helper="$(dirname "${BASH_SOURCE[0]}")/panel-state.py"
-RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-settings "${1:-}" "${3:-}" "${4:-}" "${5:-}" || exit 1
-NS=$(get_setting ns "")
-MTU=$(get_setting slowdns_mtu 1232)
-RESOLVER=$(get_setting slowdns_resolver 1.1.1.1)
-TARGET=$(get_setting slowdns_target 22)
+changes=("${1:-}" "${3:-}" "${4:-}" "${5:-}")
+profile=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-profile "${changes[@]}") || exit 1
+IFS=$'\x1f' read -r NS MTU RESOLVER TARGET <<< "$profile"
+
+# Replacing a symlink to /dev/null or an empty unit would unmask it.
+if [ -n "$NS" ]; then
+    for unit in "$UNIT" "$SOCKS_UNIT"; do
+        if [ "$unit" = "$SOCKS_UNIT" ] && [ "$TARGET" != 1080 ]; then continue; fi
+        if [[ "$unit" -ef /dev/null || ( -e "$unit" && ! -s "$unit" ) ]]; then
+            say "ERROR: refusing to replace masked unit $unit"
+            exit 1
+        fi
+    done
+fi
 
 # ---------------------------------------------------------------------
 # 1. Kernel UDP buffers (only raise floors/ceilings, never lower;
@@ -171,45 +166,56 @@ ensure_go() {
 }
 
 # ---------------------------------------------------------------------
-# 2. Build the turbo-v3 patched dnstt-server (core/slowdns-patch.py;
+# 2. Build the patched dnstt-server (core/slowdns-patch.py;
 #    full clone for bamsoftware - its dumb-HTTP git rejects shallow
 #    clones - shallow only for the GitHub mirror)
 # ---------------------------------------------------------------------
 CURRENT_MARKER=$(cat "$MARKER" 2>/dev/null || true)
-if [ ! -x "$BIN" ] || [ "$CURRENT_MARKER" != "$TURBO_VERSION" ]; then
+if [ ! -x "$BIN" ] || [ "$CURRENT_MARKER" != "$TURBO_VERSION" ] || [ "${RAGNAR_SLOWDNS_REBUILD:-0}" = 1 ]; then
     say "Compiling Turbo-v4 dnstt-server (Adaptive EDNS, KCP NoDelay+ACKNoDelay, 2048 Window, 16 Workers, 16MB SMUX/UDP)..."
     GO_BIN=$(ensure_go) || { say "ERROR: no Go >= 1.21 toolchain available - see $BUILD_LOG"; exit 1; }
-    TMP=$(mktemp -d -p /var/tmp)
+    TMP=$(mktemp -d -p /var/tmp) || exit 1
+    stage=$(mktemp "$BIN.XXXXXX") || { rm -rf "$TMP"; exit 1; }
+    trap 'rm -rf "$TMP"; rm -f "$stage"' EXIT
     if ! git clone https://www.bamsoftware.com/git/dnstt.git "$TMP/dnstt" >>"$BUILD_LOG" 2>&1 && \
        ! git clone --depth 1 https://github.com/Mygod/dnstt.git "$TMP/dnstt" >>"$BUILD_LOG" 2>&1; then
         say "ERROR: could not clone dnstt source - see $BUILD_LOG"
-        rm -rf "$TMP"; exit 1
+        exit 1
     fi
     patch_helper="$(dirname "${BASH_SOURCE[0]}")/slowdns-patch.py"
     if ! python3 "$patch_helper" "$TMP/dnstt" >>"$BUILD_LOG" 2>&1; then
         say "ERROR: dnstt turbo patch failed - see $BUILD_LOG"
-        rm -rf "$TMP"; exit 1
+        exit 1
     fi
     if (cd "$TMP/dnstt/dnstt-server" && \
         GOPROXY=https://proxy.golang.org,direct CGO_ENABLED=0 \
-        "$GO_BIN" build -ldflags="-s -w" -trimpath -o "$BIN" .) >>"$BUILD_LOG" 2>&1; then
-        chmod +x "$BIN"
-        printf '%s\n' "$TURBO_VERSION" > "$MARKER"
+        "$GO_BIN" build -ldflags="-s -w" -trimpath -o "$stage" .) >>"$BUILD_LOG" 2>&1 &&
+        [ -s "$stage" ] && chmod 755 "$stage" && mv -fT "$stage" "$BIN"; then
+        printf '%s\n' "$TURBO_VERSION" > "$MARKER" || exit 1
         say "Built $BIN ($TURBO_VERSION)"
     else
         say "ERROR: dnstt-server build failed - see $BUILD_LOG"
-        rm -rf "$TMP"; exit 1
+        exit 1
     fi
     rm -rf "$TMP"
+    trap - EXIT
 fi
 
 # ---------------------------------------------------------------------
 # 3. Keypair (generate once, preserve forever) + mirror their layout
 # ---------------------------------------------------------------------
-if [ ! -s "$SD_DIR/server.key" ] || [ ! -s "$SD_DIR/server.pub" ]; then
-    "$BIN" -gen-key -privkey-file "$SD_DIR/server.key" \
-        -pubkey-file "$SD_DIR/server.pub" || {
-        say "ERROR: key generation failed"; exit 1; }
+if [ ! -s "$SD_DIR/server.key" ] || [ ! -s "$SD_DIR/server.pub" ] || [ "${RAGNAR_SLOWDNS_ROTATE:-0}" = 1 ]; then
+    pair=$(mktemp -d "$SD_DIR/.keys.XXXXXX") || exit 1
+    trap 'rm -rf "$pair"' EXIT
+    "$BIN" -gen-key -privkey-file "$pair/server.key" -pubkey-file "$pair/server.pub" &&
+        [ -s "$pair/server.key" ] && [ -s "$pair/server.pub" ] &&
+        chmod 600 "$pair/server.key" &&
+        mv -fT "$pair/server.key" "$SD_DIR/server.key" &&
+        mv -fT "$pair/server.pub" "$SD_DIR/server.pub" || {
+            say "ERROR: key generation failed"; exit 1;
+        }
+    rmdir "$pair"
+    trap - EXIT
 fi
 chmod 600 "$SD_DIR/server.key" || exit 1
 for f in server.key server.pub; do
@@ -227,7 +233,7 @@ printf '%s\n' "$NS" > "$THEIR_DIR/nameserver"
 printf '%s\n' "$MTU" > "$THEIR_DIR/mtu"
 printf '%s\n' "$RESOLVER" > "$THEIR_DIR/dns_resolver"
 printf '%s\n' "$TARGET" > "$THEIR_DIR/target_port"
-RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-key "$SD_DIR/server.pub" || exit 1
+RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-key "$SD_DIR/server.pub" "${changes[@]}" || exit 1
 
 # ---------------------------------------------------------------------
 # 4. Optional automatic Cloudflare DNS provisioning (their section 4,
@@ -359,18 +365,56 @@ firewall_prestart() {
         done
     done
 }
+# Publish complete units only. Invalidate the last successful apply before
+# replacing a unit so a failed reload cannot turn the next run into a no-op.
+write_unit() {
+    local unit=$1 stamp=$2 tmp
+    tmp=$(mktemp "$unit.XXXXXX") || return 1
+    if ! cat > "$tmp"; then
+        rm -f "$tmp"; return 1
+    fi
+    if cmp -s "$tmp" "$unit"; then
+        rm -f "$tmp"
+    elif [ -L "$unit" ]; then
+        say "ERROR: linked unit differs from generated configuration: $unit"
+        rm -f "$tmp"; return 1
+    elif ! { chmod 644 "$tmp" && rm -f "$stamp" && mv -fT "$tmp" "$unit"; }; then
+        rm -f "$tmp"; return 1
+    fi
+}
+
+# 'start' is idempotent for active services and recovers an inactive one.
+# Include executable and key contents: their paths can stay the same.
+apply_service() {
+    local service=$1 stamp=$2 digest action=restart
+    shift 2
+    digest=$(sha256sum "$@" | sha256sum) || return 1
+    if [[ -f "$stamp" && $(<"$stamp") == "$digest" ]]; then
+        action=start
+    else
+        rm -f "$stamp" || return 1
+    fi
+    systemctl enable "$service" >/dev/null || return 1
+    systemctl "$action" "$service" || return 1
+    systemctl is-active --quiet "$service" || return 1
+    if [ "$action" = restart ]; then
+        printf '%s\n' "$digest" > "$stamp" || return 1
+    fi
+}
+
+MAIN_STAMP="$SD_DIR/.slowdns-applied"
+SOCKS_STAMP="$SD_DIR/.socks-applied"
 SOCKS_AFTER=""
 SOCKS_WANTS=""
 if [ "$TARGET" = "1080" ]; then
     [ -r "$SOCKS_SCRIPT" ] || SOCKS_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/slowdns-socks.py"
-    cat > "$SOCKS_UNIT" <<EOF
+    write_unit "$SOCKS_UNIT" "$SOCKS_STAMP" <<EOF || exit 1
 [Unit]
 Description=Ragnar SlowDNS Direct SOCKS5 Backend (127.0.0.1:1080)
 After=network.target
 
 [Service]
 Type=simple
-Nice=-10
 LimitNOFILE=65536
 Environment=RAGNAR_DIR=$BASE
 Environment=RAGNAR_SOCKS_HOST=127.0.0.1
@@ -386,7 +430,7 @@ EOF
     SOCKS_WANTS="Wants=ragnar-slowdns-socks.service"
 fi
 
-cat > /etc/systemd/system/slowdns.service <<EOF
+write_unit "$UNIT" "$MAIN_STAMP" <<EOF || exit 1
 [Unit]
 Description=Ragnar Turbo SlowDNS (DNSTT) Server (UDP 53 -> 5300 -> 127.0.0.1:${TARGET}, MTU ${MTU})
 After=network.target ssh.service dropbear.service${SOCKS_AFTER}
@@ -394,9 +438,7 @@ ${SOCKS_WANTS}
 
 [Service]
 Type=simple
-Nice=-15
 LimitNOFILE=1000000
-Environment=GOGC=200
 $(firewall_prestart)
 ExecStart=$BIN -udp :5300 -mtu ${MTU} -privkey-file $SD_DIR/server.key ${NS} 127.0.0.1:${TARGET}
 Restart=always
@@ -406,14 +448,17 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
+systemctl daemon-reload || { say "ERROR: cannot reload systemd units"; exit 1; }
 if [ "$TARGET" = "1080" ]; then
-    systemctl enable ragnar-slowdns-socks >/dev/null 2>&1 || true
-    systemctl restart ragnar-slowdns-socks
-else
+    apply_service ragnar-slowdns-socks "$SOCKS_STAMP" "$SOCKS_UNIT" "$SOCKS_SCRIPT" || {
+        say "ERROR: cannot activate the SlowDNS SOCKS5 backend"; exit 1;
+    }
+fi
+apply_service slowdns "$MAIN_STAMP" "$UNIT" "$BIN" "$SD_DIR/server.key" || {
+    say "ERROR: cannot activate SlowDNS"; exit 1;
+}
+if [ "$TARGET" != "1080" ]; then
     systemctl stop ragnar-slowdns-socks >/dev/null 2>&1 || true
     systemctl disable ragnar-slowdns-socks >/dev/null 2>&1 || true
 fi
-systemctl enable slowdns >/dev/null 2>&1 || true
-systemctl restart slowdns
 say "SlowDNS running: NS ${NS}, MTU ${MTU}, resolver ${RESOLVER}, target 127.0.0.1:${TARGET}"

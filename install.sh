@@ -755,8 +755,9 @@ systemctl reload-or-restart ssh 2>/dev/null || systemctl reload-or-restart sshd 
 for tmr in ragnar-check.timer ragnar-watchdog.timer; do
     systemctl enable --now "$tmr" 2>/dev/null || warn "could not start $tmr"
 done
+# SlowDNS setup already applied its units, or left them alone without an NS.
 for svc in haproxy dropbear ragnar-wsproxy ragnar-landing xray sing-box zivpn \
-           udp-custom badvpn-udpgw slowdns; do
+           udp-custom badvpn-udpgw; do
     systemctl enable "$svc" >/dev/null 2>&1 || true
     systemctl restart "$svc" 2>/dev/null || warn "could not start $svc (check: systemctl status $svc)"
 done

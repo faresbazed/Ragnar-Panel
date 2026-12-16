@@ -28,7 +28,7 @@ class UpgradeTests(unittest.TestCase):
         # never reach the host. Prefix absolute host paths in the fixture copy.
         for cmd in ("awk bash basename cat chmod cmp cp date dirname flock grep gzip "
                     "head install ln mkdir mktemp mv python3 rm rmdir sed tar tee "
-                    "touch tr uname").split():
+                    "sha256sum touch tr uname").split():
             (self.bin / cmd).symlink_to(shutil.which(cmd))
         for cmd in ("cloudflared dropbear ip jq netfilter-persistent openssl "
                     "sing-box socat systemctl vnstat wget xray").split():
@@ -128,6 +128,7 @@ esac''')
         return list((self.host / "root").glob("*.tar.gz"))
 
     def test_repeated_updates_preserve_identity_and_first_install_baselines(self):
+        self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
         run = self.update(RAGNAR_DOMAIN="unrelated.test", RAGNAR_NS="other.test")
         self.assertIn("PANEL UPGRADE", run.stdout)
         self.assertIn("03  / Back up panel state", run.stdout)
@@ -136,6 +137,9 @@ esac''')
         self.assertNotIn("Domain >", run.stdout + run.stderr)
         self.assertNotIn("\x1b", (self.base / "update.log").read_text())
         self.update("--force")
+        actions = (self.base / "systemctl.log").read_text().splitlines()
+        self.assertEqual(actions.count("restart slowdns"), 1)
+        self.assertEqual(actions.count("start slowdns"), 1)
         self.assertEqual(self.status()["state"], "done")
         self.assertEqual((self.base / "version").read_text().split()[0], SHA)
         for code in ("menu.sh", "core/terminal-theme.sh", "core/lifecycle-ui.sh"):
@@ -163,6 +167,42 @@ esac''')
         self.assertNotIn("Apply release", run.stdout)
         self.assertEqual(self.status()["state"], "uptodate")
         self.assertEqual(len(self.backups()), 2)
+
+    def test_upgrade_does_not_replace_masked_slowdns_units(self):
+        self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
+        for service, target in (("slowdns", 22), ("ragnar-slowdns-socks", 1080)):
+            with self.subTest(service=service):
+                settings = json.loads(self.saved["settings.json"])
+                settings["slowdns_target"] = target
+                self.write(self.base / "settings.json", json.dumps(settings))
+                unit = self.host / "etc/systemd/system" / (service + ".service")
+                unit.symlink_to("/dev/null")
+                self.update(ok=False)
+                self.assertEqual(os.readlink(unit), "/dev/null")
+                actions = (self.base / "systemctl.log").read_text().splitlines()
+                for action in ("start", "restart", "enable"):
+                    self.assertNotIn(f"{action} {service}", actions)
+                unit.unlink()
+
+    def test_rejected_masked_backend_does_not_change_saved_target(self):
+        unit = self.host / "etc/systemd/system/ragnar-slowdns-socks.service"
+        unit.symlink_to("/dev/null")
+        result = subprocess.run(["bash", self.src / "core/slowdns-setup.sh", "", "", "", "", "1080"],
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("masked", result.stdout)
+        self.assertEqual((self.base / "settings.json").read_text(), self.saved["settings.json"])
+        self.update()
+        self.assertEqual(os.readlink(unit), "/dev/null")
+
+    def test_upgrade_preserves_identical_linked_slowdns_unit(self):
+        self.update()
+        unit = self.host / "etc/systemd/system/slowdns.service"
+        linked = self.host / "operator.service"
+        unit.rename(linked)
+        unit.symlink_to(linked)
+        self.update("--force")
+        self.assertEqual(os.readlink(unit), str(linked))
 
     def test_failed_install_stays_retryable(self):
         run = self.update(ok=False, FAIL_HAPROXY="1")
