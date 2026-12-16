@@ -212,7 +212,7 @@ esac''')
         socks_unit = self.host / "etc/systemd/system/ragnar-slowdns-socks.service"
         self.write(socks_script, "# legacy socks backend\n", 0o755)
         self.write(socks_stamp, "old-digest\n")
-        self.write(socks_unit, "[Unit]\nDescription=Legacy SOCKS5\n")
+        self.write(socks_unit, "[Unit]\nDescription=Legacy SOCKS5\n[Service]\nExecStart=/usr/bin/python3 /etc/ragnar/core/slowdns-socks.py\n")
         self.update()
         self.assertFalse(socks_script.exists())
         self.assertFalse(socks_stamp.exists())

@@ -414,11 +414,18 @@ systemctl daemon-reload || { say "ERROR: cannot reload systemd units"; exit 1; }
 apply_service slowdns "$MAIN_STAMP" "$UNIT" "$BIN" "$SD_DIR/server.key" || {
     say "ERROR: cannot activate SlowDNS"; exit 1;
 }
-systemctl stop ragnar-slowdns-socks >/dev/null 2>&1 || true
-systemctl disable ragnar-slowdns-socks >/dev/null 2>&1 || true
-rm -f "$SD_DIR/.socks-applied"
-if [ -f /etc/systemd/system/ragnar-slowdns-socks.service ] && [ ! -L /etc/systemd/system/ragnar-slowdns-socks.service ]; then
-    rm -f /etc/systemd/system/ragnar-slowdns-socks.service
-    systemctl daemon-reload >/dev/null 2>&1 || true
+SOCKS_UNIT=/etc/systemd/system/ragnar-slowdns-socks.service
+rm -f "$SD_DIR/.socks-applied" "$BASE/core/slowdns-socks.py"
+if { [ -n "${RAGNAR_STATE_DIR:-}" ] && [ -e "$RAGNAR_STATE_DIR/registered$SOCKS_UNIT" ]; } ||
+   { [ -f "$SOCKS_UNIT" ] && [ ! -L "$SOCKS_UNIT" ] && grep -Fq 'slowdns-socks.py' "$SOCKS_UNIT" 2>/dev/null; }; then
+    if command -v ragnar_backup_file >/dev/null 2>&1; then
+        ragnar_backup_file "$SOCKS_UNIT" || true
+    fi
+    systemctl stop ragnar-slowdns-socks >/dev/null 2>&1 || true
+    systemctl disable ragnar-slowdns-socks >/dev/null 2>&1 || true
+    if [ -f "$SOCKS_UNIT" ] && [ ! -L "$SOCKS_UNIT" ]; then
+        rm -f "$SOCKS_UNIT"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
 fi
 say "SlowDNS running: NS ${NS}, MTU ${MTU}, resolver ${RESOLVER}, target 127.0.0.1:${TARGET}"

@@ -21,7 +21,7 @@ def load_patch_module():
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
                   existing=False, fail_insert=False, marker="turbo-v4.1\n", target="",
-                  reapply=None, fail_once="", rotate=False):
+                  reapply=None, fail_once="", rotate=False, existing_socks_unit=None):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -61,6 +61,8 @@ class SlowDNSSetupTests(unittest.TestCase):
                 (tmp / helper).symlink_to(ROOT / "core" / helper)
             unit = tmp / "slowdns.service"
             socks_unit = tmp / "ragnar-slowdns-socks.service"
+            if existing_socks_unit is not None:
+                socks_unit.write_text(existing_socks_unit)
             # Isolate absolute host paths without changing the setup logic.
             script.write_text(source.read_text().replace(
                 'THEIR_DIR="/etc/vps-panel/slowdns"', f'THEIR_DIR="{tmp / "sister"}"'
@@ -172,20 +174,31 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("ufw allow 53/udp", commands)
         self.assertIn("ufw allow 5300/udp", commands)
         self.assertIn("systemctl restart slowdns", commands)
-        self.assertIn("systemctl stop ragnar-slowdns-socks", commands)
         self.assertNotIn("Environment=GOGC=", unit)
         self.assertNotIn("Nice=-", unit)
         self.assertIn(f" {nameserver or stored_nameserver} 127.0.0.1:22", unit)
         self.assertIsNone(socks_unit)
 
-    def test_retired_socks5_target_falls_back_to_ssh_and_stops_legacy_service(self):
-        commands, unit, socks_unit = self.run_setup("ns.example.com", target="1080")
+    def test_retired_socks5_target_falls_back_to_ssh_and_removes_ragnar_socks_unit(self):
+        legacy_unit = "[Service]\nExecStart=/usr/bin/python3 /etc/ragnar/core/slowdns-socks.py\n"
+        commands, unit, socks_unit = self.run_setup(
+            "ns.example.com", target="1080", existing_socks_unit=legacy_unit
+        )
         self.assertIsNone(socks_unit)
         self.assertNotIn("ragnar-slowdns-socks", unit)
         self.assertIn(" ns.example.com 127.0.0.1:22", unit)
         self.assertIn("systemctl restart slowdns", commands)
         self.assertIn("systemctl stop ragnar-slowdns-socks", commands)
         self.assertIn("systemctl disable ragnar-slowdns-socks", commands)
+
+    def test_unregistered_custom_socks_unit_is_preserved(self):
+        custom_unit = "[Unit]\nDescription=Operator custom service\n[Service]\nExecStart=/usr/local/bin/custom\n"
+        commands, _, socks_unit = self.run_setup(
+            "ns.example.com", existing_socks_unit=custom_unit
+        )
+        self.assertEqual(socks_unit, custom_unit)
+        self.assertNotIn("systemctl stop ragnar-slowdns-socks", commands)
+        self.assertNotIn("systemctl disable ragnar-slowdns-socks", commands)
 
     def test_valid_nameserver_adds_redirects_and_creates_service(self):
         self.assert_service_setup("ns.example.com")
