@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4.1"
+TURBO_VERSION = "turbo-v4.2"
 
 
 def _sub_once(text, pattern, repl, label, flags=0):
@@ -98,7 +98,7 @@ def patch_main(text):
 
     # 2. KCP turbo parameters: aggressive nodelay (10ms tick, fast resend=2,
     #    no congestion window), immediate ACKs, immediate writes, 2048 static
-    #    window matched to turbotunnel.QueueSize, and per-client adaptive MTU.
+    #    window matched to turbotunnel.QueueSize.
     text = _sub_once(
         text,
         r"conn\.SetNoDelay\([^)]*\)\s*\n\s*conn\.SetWindowSize\([^)]*\)",
@@ -113,37 +113,12 @@ def patch_main(text):
     )
     text = _sub_once(
         text,
-        r"\t\tif rc := conn\.SetMtu\(mtu\); !rc \{\n\t\t\tpanic\(rc\)\n\t\t\}",
-        (
-            "\t\tsessionMTU := mtu\n"
-            "\t\tif clientLimit := getClientMaxUDP(conn.RemoteAddr()); clientLimit > 0 && clientLimit < maxUDPPayload {\n"
-            "\t\t\tif m := computeMaxEncodedPayload(clientLimit) - 2; m >= 80 && m < sessionMTU {\n"
-            "\t\t\t\tsessionMTU = m\n"
-            "\t\t\t}\n"
-            "\t\t}\n"
-            "\t\tif rc := conn.SetMtu(sessionMTU); !rc {\n"
-            "\t\t\tpanic(rc)\n"
-            "\t\t}\n"
-            "\t\tregisterClientSession(conn.RemoteAddr(), conn)"
-        ),
-        "per-client adaptive KCP MTU",
-    )
-    text = _sub_once(
-        text,
-        r"\t\t\tdefer func\(\) \{\n\t\t\t\tlog\.Printf\(\"end session %08x\", conn\.GetConv\(\)\)\n\t\t\t\tconn\.Close\(\)\n\t\t\t\}\(\)",
-        (
-            "\t\t\tdefer func() {\n"
-            "\t\t\t\tunregisterClientSession(conn.RemoteAddr(), conn)\n"
-            "\t\t\t\tlog.Printf(\"end session %08x\", conn.GetConv())\n"
-            "\t\t\t\tconn.Close()\n"
-            "\t\t\t}()"
-        ),
-        "unregister client session on close",
+        r"mtu := maxEncodedPayload - 2\b",
+        "mtu := sessionMTU()",
+        "session MTU for the minimum supported DNS response",
     )
 
-    # 3. Adaptive EDNS packing: never FORMERR smaller resolvers, track per-client
-    #    advertised EDNS payload size, and compute exact per-response TXT budget
-    #    using the actual QNAME length instead of the 255-byte worst case.
+    # 3. Larger responses may still pack multiple complete packets.
     text = _patch_response_for(text)
     text = _sub_once(
         text,
@@ -153,68 +128,9 @@ def patch_main(text):
         r"\tClientID\s+turbotunnel\.ClientID\n"
         r"\}",
         (
-            "var (\n"
-            "\tclientMaxUDPMu sync.RWMutex\n"
-            "\tclientMaxUDP   = make(map[turbotunnel.ClientID]int)\n"
-            "\tclientSessions = make(map[turbotunnel.ClientID]*kcp.UDPSession)\n"
-            ")\n\n"
-            "func registerClientSession(addr net.Addr, sess *kcp.UDPSession) {\n"
-            "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
-            "\t\tclientMaxUDPMu.Lock()\n"
-            "\t\tif len(clientSessions) >= 1024 {\n"
-            "\t\t\tfor k := range clientSessions {\n"
-            "\t\t\t\tdelete(clientSessions, k)\n"
-            "\t\t\t\tbreak\n"
-            "\t\t\t}\n"
-            "\t\t}\n"
-            "\t\tclientSessions[id] = sess\n"
-            "\t\tclientMaxUDPMu.Unlock()\n"
-            "\t}\n"
-            "}\n\n"
-            "func unregisterClientSession(addr net.Addr, sess *kcp.UDPSession) {\n"
-            "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
-            "\t\tclientMaxUDPMu.Lock()\n"
-            "\t\tif clientSessions[id] == sess {\n"
-            "\t\t\tdelete(clientSessions, id)\n"
-            "\t\t}\n"
-            "\t\tclientMaxUDPMu.Unlock()\n"
-            "\t}\n"
-            "}\n\n"
-            "func setClientMaxUDP(id turbotunnel.ClientID, size int) {\n"
-            "\tif size <= 0 {\n"
-            "\t\treturn\n"
-            "\t}\n"
-            "\tvar activeSess *kcp.UDPSession\n"
-            "\tclientMaxUDPMu.Lock()\n"
-            "\tif cur, ok := clientMaxUDP[id]; ok {\n"
-            "\t\tif size < cur {\n"
-            "\t\t\tclientMaxUDP[id] = size\n"
-            "\t\t\tactiveSess = clientSessions[id]\n"
-            "\t\t}\n"
-            "\t} else {\n"
-            "\t\tif len(clientMaxUDP) >= 1024 {\n"
-            "\t\t\tfor k := range clientMaxUDP {\n"
-            "\t\t\t\tdelete(clientMaxUDP, k)\n"
-            "\t\t\t\tbreak\n"
-            "\t\t\t}\n"
-            "\t\t}\n"
-            "\t\tclientMaxUDP[id] = size\n"
-            "\t}\n"
-            "\tclientMaxUDPMu.Unlock()\n"
-            "\tif activeSess != nil {\n"
-            "\t\t_ = activeSess.Close()\n"
-            "\t}\n"
-            "}\n\n"
-            "func getClientMaxUDP(addr net.Addr) int {\n"
-            "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
-            "\t\tclientMaxUDPMu.RLock()\n"
-            "\t\tsize := clientMaxUDP[id]\n"
-            "\t\tclientMaxUDPMu.RUnlock()\n"
-            "\t\tif size > 0 {\n"
-            "\t\t\treturn size\n"
-            "\t\t}\n"
-            "\t}\n"
-            "\treturn maxUDPPayload\n"
+            "// Retransmissions must fit even if the next query only supports 512 bytes.\n"
+            "func sessionMTU() int {\n"
+            "\treturn computeMaxEncodedPayload(min(maxUDPPayload, 512)) - 2\n"
             "}\n\n"
             "func adaptivePayloadLimit(resp *dns.Message, maxUDP int) int {\n"
             "\tif maxUDP <= 0 {\n"
@@ -250,12 +166,6 @@ def patch_main(text):
         r"resp, payload := responseFor\(&query, domain\)",
         "resp, payload, respMaxUDP := responseFor(&query, domain)",
         "recvLoop responseFor call",
-    )
-    text = _sub_once(
-        text,
-        r"if n == len\(clientID\) \{\n",
-        "if n == len(clientID) {\n\t\t\tsetClientMaxUDP(clientID, respMaxUDP)\n",
-        "recvLoop track client MaxUDP",
     )
     text = _sub_once(
         text,
