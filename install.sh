@@ -582,6 +582,7 @@ cat > /etc/systemd/system/badvpn-udpgw.service <<EOF
 [Unit]
 Description=BadVPN udpgw - UDP gateway for UDP Custom (Ragnar)
 After=network.target
+ConditionFileIsExecutable=$UDPGW_BIN
 [Service]
 ExecStart=$UDPGW_BIN --listen-addr 127.0.0.1:7300 --max-clients 1000 --max-connections-for-client 100
 Restart=always
