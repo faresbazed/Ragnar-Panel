@@ -84,20 +84,23 @@ def save_settings(command, args):
                     value = path.read_text().strip()
                     if value:
                         new[key] = int(value) if key in ("slowdns_mtu", "slowdns_target") else value
-        elif command == "slowdns-settings":
+        elif command in ("slowdns-profile", "slowdns-settings", "slowdns-key"):
+            if command == "slowdns-key":
+                new["slowdns_pubkey"] = Path(args[0]).read_text().strip()
+                new.pop("slowdns_kcp", None)
+                args = args[1:]
             for (key, _), value in zip(SLOWDNS, args):
                 if value:
                     new[key] = int(value) if key in ("slowdns_mtu", "slowdns_target") else value
-            # Return the same snapshot we save, including empty leading fields.
+            # Preview proposed settings without committing a rejected change.
             defaults = ("", 1232, "1.1.1.1", 22)
             fields = [str(default if new.get(key) in (None, "") else new[key])
                       for (key, _), default in zip(SLOWDNS, defaults)]
             if any(c in field for field in fields for c in "\r\n\x1f"):
                 raise ValueError("invalid separator in SlowDNS settings")
-            print("\x1f".join(fields))
-        elif command == "slowdns-key":
-            new["slowdns_pubkey"] = Path(args[0]).read_text().strip()
-            new.pop("slowdns_kcp", None)
+            if command == "slowdns-profile":
+                print("\x1f".join(fields))
+                return
         else:
             raise ValueError(f"unknown operation: {command}")
         if old != new or not SETTINGS.exists():

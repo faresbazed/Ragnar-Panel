@@ -184,6 +184,17 @@ esac''')
                     self.assertNotIn(f"{action} {service}", actions)
                 unit.unlink()
 
+    def test_rejected_masked_backend_does_not_change_saved_target(self):
+        unit = self.host / "etc/systemd/system/ragnar-slowdns-socks.service"
+        unit.symlink_to("/dev/null")
+        result = subprocess.run(["bash", self.src / "core/slowdns-setup.sh", "", "", "", "", "1080"],
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("masked", result.stdout)
+        self.assertEqual((self.base / "settings.json").read_text(), self.saved["settings.json"])
+        self.update()
+        self.assertEqual(os.readlink(unit), "/dev/null")
+
     def test_failed_install_stays_retryable(self):
         run = self.update(ok=False, FAIL_HAPROXY="1")
         self.assertIn("[FAIL] Installer failed", run.stderr)

@@ -80,7 +80,8 @@ done
 
 CF_TOKEN="${2:-}"
 state_helper="$(dirname "${BASH_SOURCE[0]}")/panel-state.py"
-profile=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-settings "${1:-}" "${3:-}" "${4:-}" "${5:-}") || exit 1
+changes=("${1:-}" "${3:-}" "${4:-}" "${5:-}")
+profile=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-profile "${changes[@]}") || exit 1
 IFS=$'\x1f' read -r NS MTU RESOLVER TARGET <<< "$profile"
 
 # Replacing a symlink to /dev/null or an empty unit would unmask it.
@@ -232,7 +233,7 @@ printf '%s\n' "$NS" > "$THEIR_DIR/nameserver"
 printf '%s\n' "$MTU" > "$THEIR_DIR/mtu"
 printf '%s\n' "$RESOLVER" > "$THEIR_DIR/dns_resolver"
 printf '%s\n' "$TARGET" > "$THEIR_DIR/target_port"
-RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-key "$SD_DIR/server.pub" || exit 1
+RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-key "$SD_DIR/server.pub" "${changes[@]}" || exit 1
 
 # ---------------------------------------------------------------------
 # 4. Optional automatic Cloudflare DNS provisioning (their section 4,
