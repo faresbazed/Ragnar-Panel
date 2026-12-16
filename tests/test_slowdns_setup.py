@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -320,6 +321,8 @@ func computeMaxEncodedPayload(limit int) int {
 \treturn 0
 }
 func run() {
+\tmaxEncodedPayload := computeMaxEncodedPayload(maxUDPPayload)
+\tmtu := maxEncodedPayload - 2
 \tch := make(chan *record, 100)
 \tdefer close(ch)
 \tgo func() {
@@ -350,10 +353,9 @@ func main() {
             "conn.SetWindowSize(2048, 2048)",
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
-            "conn.SetMtu(sessionMTU)",
+            "conn.SetMtu(mtu)",
             "func adaptivePayloadLimit(",
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
-            "setClientMaxUDP(clientID, respMaxUDP)",
             "uc.SetReadBuffer(16 * 1024 * 1024)",
             "uc.SetWriteBuffer(16 * 1024 * 1024)",
             "chs := make([]chan *record, 16)",
@@ -389,12 +391,28 @@ func main() {
             self.assertEqual(source.count(".Close()"), 1)
             self.assertIn('log.Printf("end session %08x", conn.GetConv())\n\t\t\t\tconn.Close()', source)
             self.assertNotIn("clientSessions", source)
-            self.assertIn("if size < cur {\n\t\t\tclientMaxUDP[id] = size", source)
-            self.assertIn("getClientMaxUDP(conn.RemoteAddr())", source)
+            self.assertNotIn("clientMaxUDP", source)
+            self.assertIn("mtu := sessionMTU()", source)
+            self.assertIn("return computeMaxEncodedPayload(min(maxUDPPayload, 512)) - 2", source)
+            self.assertIn("limit := adaptivePayloadLimit(rec.Resp, respLimit)", source)
             self.assertIn("truncLimit := rec.MaxUDP", source)
 
         with self.assertRaises(ValueError):
             patch.patch_consts("package turbotunnel\n")
+
+    @unittest.skipUnless(os.environ.get("DNSTT_SOURCE"), "set DNSTT_SOURCE to a pristine local dnstt checkout")
+    def test_smaller_responses_preserve_outstanding_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory) / "dnstt"
+            shutil.copytree(os.environ["DNSTT_SOURCE"], tree, ignore=shutil.ignore_patterns(".git"))
+            load_patch_module().patch_tree(tree)
+            shutil.copy(ROOT / "tests/slowdns_transfer_test.go", tree / "dnstt-server")
+            subprocess.run(
+                ["go", "test", "-count=1", "-timeout=10s", "-run", "^TestOutstandingDataSurvivesSmallerResponses$",
+                 "./dnstt-server"],
+                cwd=tree, check=True, timeout=120,
+                env={**os.environ, "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOWORK": "off"},
+            )
 
     def test_failed_build_keeps_binary_and_marker(self):
         with tempfile.TemporaryDirectory() as directory:

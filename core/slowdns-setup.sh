@@ -5,8 +5,7 @@
 #
 # Everything functional is that panel's code, kept intact:
 #   * turbo-v4 patched dnstt-server build (core/slowdns-patch.py):
-#     Adaptive EDNS Packing (no FORMERR on smaller resolvers, per-client
-#     KCP MTU adaptation, exact per-response QNAME packing),
+#     Adaptive EDNS packing with a fixed, retransmission-safe packet size,
 #     turbotunnel QueueSize = 2048 (RemoteMap capped at 1024 entries),
 #     smux buffers 4 MB stream / 16 MB session,
 #     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(2048, 2048) +
