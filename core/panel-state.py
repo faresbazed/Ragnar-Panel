@@ -102,8 +102,10 @@ def save_settings(command, args):
             defaults = ("", 1232, "1.1.1.1", 22, "stable")
             if new.get("slowdns_mtu_mode", "stable") not in SLOWDNS_MTU_MODES:
                 raise ValueError("SlowDNS MTU mode must be stable, adaptive or fixed")
-            # An MTU saved by an older version stays valid until it is changed.
-            if (new.get("slowdns_mtu") != old.get("slowdns_mtu")
+            # An MTU saved by an older version stays valid in stable mode
+            # until it is changed; the other modes start at 512.
+            if ((new.get("slowdns_mtu") != old.get("slowdns_mtu")
+                 or new.get("slowdns_mtu_mode", "stable") != "stable")
                     and not 512 <= new.get("slowdns_mtu", 1232) <= 4096):
                 raise ValueError("SlowDNS MTU must be between 512 and 4096")
             fields = [str(default if new.get(key) in (None, "") else new[key])
