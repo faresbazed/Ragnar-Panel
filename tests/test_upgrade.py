@@ -28,7 +28,7 @@ class UpgradeTests(unittest.TestCase):
         # never reach the host. Prefix absolute host paths in the fixture copy.
         for cmd in ("awk bash basename cat chmod cmp cp date dirname flock grep gzip "
                     "head install ln mkdir mktemp mv python3 rm rmdir sed tar tee "
-                    "touch tr uname").split():
+                    "sha256sum touch tr uname").split():
             (self.bin / cmd).symlink_to(shutil.which(cmd))
         for cmd in ("cloudflared dropbear ip jq netfilter-persistent openssl "
                     "sing-box socat systemctl vnstat wget xray").split():
@@ -128,6 +128,7 @@ esac''')
         return list((self.host / "root").glob("*.tar.gz"))
 
     def test_repeated_updates_preserve_identity_and_first_install_baselines(self):
+        self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
         run = self.update(RAGNAR_DOMAIN="unrelated.test", RAGNAR_NS="other.test")
         self.assertIn("PANEL UPGRADE", run.stdout)
         self.assertIn("03  / Back up panel state", run.stdout)
@@ -136,6 +137,9 @@ esac''')
         self.assertNotIn("Domain >", run.stdout + run.stderr)
         self.assertNotIn("\x1b", (self.base / "update.log").read_text())
         self.update("--force")
+        actions = (self.base / "systemctl.log").read_text().splitlines()
+        self.assertEqual(actions.count("restart slowdns"), 1)
+        self.assertEqual(actions.count("start slowdns"), 1)
         self.assertEqual(self.status()["state"], "done")
         self.assertEqual((self.base / "version").read_text().split()[0], SHA)
         for code in ("menu.sh", "core/terminal-theme.sh", "core/lifecycle-ui.sh"):

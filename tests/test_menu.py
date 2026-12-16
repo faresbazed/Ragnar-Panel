@@ -110,6 +110,24 @@ if __name__ == '__main__':
                             continue  # Keep the key intact for terminal soft wrap / copy.
                         self.assertLessEqual(len(line), width, line)
 
+    def test_slowdns_diagnostics_and_blank_edits_do_not_run_setup(self):
+        (self.core / "slowdns-setup.sh").write_text('echo "SETUP CALLED"\n')
+        (self.base / "settings.json").write_text("{}")
+        text = self.render("slowdns", 80, keys="2\n\n5\n\n\n3\n\n\n0\n")
+        self.assertIn("NOT listening", text)
+        self.assertNotIn("SETUP CALLED", text)
+
+    def test_slowdns_rebuild_keeps_settings_and_reports_failure(self):
+        (self.core / "slowdns-setup.sh").write_text(
+            'echo "REBUILD=$RAGNAR_SLOWDNS_REBUILD ARGS=$#"\nexit 1\n')
+        (self.bin / "rm").unlink()
+        (self.bin / "rm").write_text('#!/bin/bash\necho "DELETE CALLED"\n')
+        (self.bin / "rm").chmod(0o755)
+        text = self.render("slowdns", 80, keys="7\n\n0\n")
+        self.assertNotIn("DELETE CALLED", text)
+        self.assertIn("REBUILD=1 ARGS=0", text)
+        self.assertIn("SlowDNS rebuild or setup failed", text)
+
     def test_empty_fields_keep_their_positions(self):
         (self.base / "settings.json").write_text('{"slowdns_target":109,"slowdns_mtu":1400}')
         text = self.render("slowdns", 80)

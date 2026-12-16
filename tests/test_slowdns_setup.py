@@ -20,7 +20,8 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.1\n", target=""):
+                  existing=False, fail_insert=False, marker="turbo-v4.1\n", target="",
+                  reapply=None, fail_once="", rotate=False):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -41,13 +42,15 @@ class SlowDNSSetupTests(unittest.TestCase):
                     '#!/usr/bin/env bash\n'
                     'printf "%s %s\\n" "${0##*/}" "$*" >> "$COMMAND_LOG"\n'
                     'case "${0##*/}" in\n'
+                    '  systemctl) [[ "$*" != "$FAIL_COMMAND" ]] ;;\n'
                     '  iptables|ip6tables) [[ " $* " != *" -C "* && " $* " != *" -D "* ]] ;;\n'
                     '  sysctl) echo 33554432 ;;\n'
                     'esac\n'
                 )
                 shim.chmod(0o755)
             binary = bin_dir / "dnstt-server"
-            binary.write_text("#!/usr/bin/env bash\nexit 1\n")
+            binary.write_text('#!/bin/sh\n[ "$KEYGEN" = yes ] || exit 1\n'
+                              'echo rotated > "$3"\necho new-public > "$5"\n')
             binary.chmod(0o755)
             ip = bin_dir / "ip"
             ip.write_text('#!/bin/sh\necho "default via 192.0.2.1 dev eth0"\n')
@@ -66,15 +69,39 @@ class SlowDNSSetupTests(unittest.TestCase):
             ).replace(
                 '/etc/systemd/system/ragnar-slowdns-socks.service', str(socks_unit)
             ))
-            env = {**os.environ, "RAGNAR_DIR": str(base),
+            env = {"RAGNAR_DIR": str(base),
                    "PATH": f"{bin_dir}:{os.environ['PATH']}", "COMMAND_LOG": str(log)}
             argv = ["bash", str(script), nameserver]
             if target:
                 argv += ["", "", "", str(target)]
-            result = subprocess.run(
-                argv, capture_output=True, text=True,
-                env=env,
-            )
+            if fail_once:
+                failed = subprocess.run(argv, capture_output=True, text=True,
+                                        env={**env, "FAIL_COMMAND": fail_once})
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertNotIn("SlowDNS running", failed.stdout)
+                self.assertIn("systemctl " + fail_once, log.read_text().splitlines())
+                if "ragnar-slowdns-socks" in fail_once:
+                    self.assertNotIn("systemctl restart slowdns", log.read_text().splitlines())
+                log.write_text("")
+            result = subprocess.run(argv, capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            if rotate:
+                env["RAGNAR_SLOWDNS_ROTATE"] = "1"
+                failed = subprocess.run(argv, capture_output=True, text=True, env=env)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("key generation failed", failed.stdout)
+                for folder in (slowdns, tmp / "sister"):
+                    self.assertEqual((folder / "server.key").read_text(), "private-key\n")
+                    self.assertEqual((folder / "server.pub").read_text(), "public-key\n")
+                env["KEYGEN"] = "yes"
+            if reapply is not None:
+                log.write_text("")
+                result = subprocess.run(["bash", str(script), *reapply],
+                                        capture_output=True, text=True, env=env)
+                if rotate:
+                    for folder in (slowdns, tmp / "sister"):
+                        self.assertEqual((folder / "server.key").read_text(), "rotated\n")
+                        self.assertEqual((folder / "server.pub").read_text(), "new-public\n")
             commands = log.read_text().splitlines()
             if os.environ.get("SLOWDNS_TRACE"):
                 print(f"nameserver={nameserver!r}, stored={stored_nameserver!r}")
@@ -148,7 +175,8 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("ufw allow 5300/udp", commands)
         self.assertIn("systemctl restart slowdns", commands)
         self.assertIn("systemctl stop ragnar-slowdns-socks", commands)
-        self.assertIn("Environment=GOGC=200", unit)
+        self.assertNotIn("Environment=GOGC=", unit)
+        self.assertNotIn("Nice=-", unit)
         self.assertIn(f" {nameserver or stored_nameserver} 127.0.0.1:22", unit)
         self.assertIsNone(socks_unit)
 
@@ -157,6 +185,7 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIsNotNone(socks_unit)
         self.assertIn("slowdns-socks.py", socks_unit)
         self.assertIn("RAGNAR_SOCKS_PORT=1080", socks_unit)
+        self.assertNotIn("Nice=-", socks_unit)
         self.assertIn("Wants=ragnar-slowdns-socks.service", unit)
         self.assertIn(" ns.example.com 127.0.0.1:1080", unit)
         self.assertIn("systemctl enable ragnar-slowdns-socks", commands)
@@ -165,6 +194,32 @@ class SlowDNSSetupTests(unittest.TestCase):
 
     def test_valid_nameserver_adds_redirects_and_creates_service(self):
         self.assert_service_setup("ns.example.com")
+
+    def test_repeat_and_resolver_only_changes_do_not_interrupt_services(self):
+        for args in ([], ["", "", "", "192.0.2.53"]):
+            with self.subTest(args=args):
+                commands, _, _ = self.run_setup("ns.example.com", target="1080", reapply=args)
+                self.assertIn("systemctl start slowdns", commands)
+                self.assertIn("systemctl start ragnar-slowdns-socks", commands)
+                self.assertFalse(any(c.startswith("systemctl restart ") for c in commands))
+
+    def test_nameserver_change_only_restarts_main_service(self):
+        commands, unit, _ = self.run_setup("ns.example.com", target="1080",
+                                           reapply=["new.example.com"])
+        self.assertIn("new.example.com", unit)
+        self.assertIn("systemctl restart slowdns", commands)
+        self.assertNotIn("systemctl restart ragnar-slowdns-socks", commands)
+
+    def test_rotation_preserves_identity_on_failure_and_applies_new_keys_on_success(self):
+        commands, _, _ = self.run_setup("ns.example.com", reapply=[], rotate=True)
+        self.assertIn("systemctl restart slowdns", commands)
+
+    def test_failed_apply_is_not_reported_or_cached_as_success(self):
+        for command in ("daemon-reload", "enable slowdns", "restart slowdns",
+                        "is-active --quiet slowdns", "restart ragnar-slowdns-socks"):
+            with self.subTest(command=command):
+                commands, _, _ = self.run_setup("ns.example.com", target="1080", fail_once=command)
+                self.assertIn("systemctl restart slowdns", commands)
 
     def test_blank_argument_keeps_stored_nameserver(self):
         self.assert_service_setup("", "stored.example.com")
@@ -329,39 +384,59 @@ func main() {
         with self.assertRaises(ValueError):
             patch.patch_consts("package turbotunnel\n")
 
-    def test_outdated_marker_triggers_rebuild_attempt(self):
+    def test_failed_build_keeps_binary_and_marker(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
             slowdns = base / "slowdns"
             slowdns.mkdir(parents=True)
-            (slowdns / ".turbo_kcp_patched").write_text("")
+            marker = slowdns / ".turbo_kcp_patched"
             (slowdns / "server.key").write_text("private-key\n")
             (slowdns / "server.pub").write_text("public-key\n")
-            (base / "settings.json").write_text(json.dumps({"ns": "ns.example.com"}))
+            (base / "settings.json").write_text("{}")
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             binary = bin_dir / "dnstt-server"
             binary.write_text("#!/usr/bin/env bash\nexit 0\n")
             binary.chmod(0o755)
-            for cmd in ("sysctl", "apt-get", "wget"):
+            for cmd, body in {
+                "sysctl": "echo 33554432",
+                "apt-get": "exit 1",
+                "wget": "exit 1",
+                "git": 'mkdir -p "$3/dnstt-server"',
+                "go": """
+if [ "$1" = version ]; then echo 'go version go1.24.4 linux/amd64'; exit 0; fi
+while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
+echo partial > "$2"
+exit 1
+""",
+            }.items():
                 shim = bin_dir / cmd
-                shim.write_text("#!/bin/sh\nexit 1\n")
+                shim.write_text("#!/bin/sh\n" + body + "\n")
                 shim.chmod(0o755)
             script = tmp / "slowdns-setup.sh"
-            for helper in ("panel-state.py", "ragnar.py", "slowdns-patch.py"):
+            for helper in ("panel-state.py", "ragnar.py"):
                 (tmp / helper).symlink_to(ROOT / "core" / helper)
+            (tmp / "slowdns-patch.py").write_text("")
             script.write_text((ROOT / "core/slowdns-setup.sh").read_text().replace(
                 'THEIR_DIR="/etc/vps-panel/slowdns"', f'THEIR_DIR="{tmp / "sister"}"'
             ).replace('BIN=/usr/local/bin/dnstt-server', f'BIN="{binary}"').replace(
-                '/usr/local/go-1.22/bin/go', str(tmp / "no-go")
+                '/tmp/ragnar-slowdns-build.log', str(tmp / "build.log")
+            ).replace(
+                'mktemp -d -p /var/tmp', f'mktemp -d -p "{tmp}"'
             ))
-            env = {**os.environ, "RAGNAR_DIR": str(base),
-                   "PATH": f"{bin_dir}:/usr/bin:/bin"}
-            result = subprocess.run(["bash", str(script), "ns.example.com"],
-                                    capture_output=True, text=True, env=env)
-            self.assertIn("Compiling Turbo-v4 dnstt-server", result.stdout)
-            self.assertNotEqual(result.returncode, 0)
+            for version, force in (("outdated", "0"), ("turbo-v4.1", "1")):
+                with self.subTest(version=version, force=force):
+                    marker.write_text(version)
+                    env = {"RAGNAR_DIR": str(base), "RAGNAR_SLOWDNS_REBUILD": force,
+                           "PATH": f"{bin_dir}:/usr/bin:/bin"}
+                    result = subprocess.run(["bash", str(script)], capture_output=True,
+                                            text=True, env=env, timeout=10)
+                    self.assertIn("dnstt-server build failed", result.stdout)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(binary.read_text(), "#!/usr/bin/env bash\nexit 0\n")
+                    self.assertEqual(marker.read_text(), version)
+                    self.assertEqual(list(bin_dir.glob("dnstt-server.*")), [])
 
 
 if __name__ == "__main__":

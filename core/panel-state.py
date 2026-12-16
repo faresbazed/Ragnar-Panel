@@ -88,6 +88,13 @@ def save_settings(command, args):
             for (key, _), value in zip(SLOWDNS, args):
                 if value:
                     new[key] = int(value) if key in ("slowdns_mtu", "slowdns_target") else value
+            # Return the same snapshot we save, including empty leading fields.
+            defaults = ("", 1232, "1.1.1.1", 22)
+            fields = [str(default if new.get(key) in (None, "") else new[key])
+                      for (key, _), default in zip(SLOWDNS, defaults)]
+            if any(c in field for field in fields for c in "\r\n\x1f"):
+                raise ValueError("invalid separator in SlowDNS settings")
+            print("\x1f".join(fields))
         elif command == "slowdns-key":
             new["slowdns_pubkey"] = Path(args[0]).read_text().strip()
             new.pop("slowdns_kcp", None)

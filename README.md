@@ -180,11 +180,13 @@ conntrack headroom, `LimitNOFILE` everywhere.
   `/etc/vps-panel/slowdns/` layout mirrored on every run. The
   SlowDNS menu mirrors their manager: nameserver + CF token,
   diagnostic, SSH backend switch (OpenSSH 22 ⇄ Dropbear 109),
-  resolver, MTU, key regeneration, and the turbo preset (rebuild +
-  Dropbear backend + MTU 1232). MTU defaults to 1232 on purpose:
-  the server `-mtu` is also the minimum EDNS size demanded from
-  requesters, and a measured carrier path advertising 1395 bytes
-  was FORMERR-rejected at MTU 1400, dropping sessions every minute.
+  resolver, MTU, key regeneration, and rebuild. Rebuilding keeps the
+  saved settings and keys and replaces the executable only after a
+  successful build. Diagnostics do not restart services. The first
+  setup after upgrading applies the new units once; subsequent runs
+  restart only services whose unit, executable or key changed. A
+  resolver-only edit does not require a restart. Use **Restart SlowDNS**
+  for an explicit restart, which disconnects active clients.
 
 ### Panel
 - Header: VPS IP, ISP, OS, uptime, CPU/RAM/disk, server time, bandwidth,
