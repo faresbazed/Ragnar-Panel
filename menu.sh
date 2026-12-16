@@ -778,7 +778,7 @@ udpcustom_menu() {
 slowdns_build() {
     if [[ ! -x /usr/local/bin/dnstt-server ]]; then
         kv "Build" "Not installed · use 1 or 7" "$Y"
-    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.2" ]]; then
+    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.3" ]]; then
         kv "Build" "Turbo v4 active (Adaptive EDNS)" "$G"
     elif [[ -f $1/.turbo_kcp_patched ]]; then
         kv "Build" "Turbo (older) · use 7 to upgrade" "$Y"
@@ -793,7 +793,7 @@ slowdns_menu() {
     local SD="$RAGNAR_DIR/slowdns"
     while true; do
         page_header "SlowDNS / DNSTT" "DNS tunnel settings and diagnostics."
-        local sd_tsv ns pub mtu resolver target
+        local sd_tsv ns pub mtu resolver target mode
         sd_tsv=$(python3 - "$RAGNAR_DIR/settings.json" <<'PY' 2>/dev/null
 import json, sys
 try:
@@ -806,11 +806,12 @@ print("\x1f".join(str(x) for x in [
     s.get("slowdns_mtu", 1232),
     s.get("slowdns_resolver", ""),
     s.get("slowdns_target", 22),
+    s.get("slowdns_mtu_mode", "stable"),
 ]))
 PY
 )
-        IFS=$'\x1f' read -r ns pub mtu resolver target <<<"$sd_tsv"
-        mtu=${mtu:-1232}; target=${target:-22}
+        IFS=$'\x1f' read -r ns pub mtu resolver target mode <<<"$sd_tsv"
+        mtu=${mtu:-1232}; target=${target:-22}; mode=${mode:-stable}
         section "TUNNEL PROFILE"
         kv "Nameserver" "${ns:-Not set}"
         case "$resolver" in
@@ -818,7 +819,11 @@ PY
             *:*) kv "Resolver" "$resolver" ;;
             *) kv "Resolver" "$resolver:53" ;;
         esac
-        kv "MTU" "$mtu"
+        case "$mode" in
+            adaptive) kv "MTU" "Adaptive · 512 up to $mtu" ;;
+            fixed) kv "MTU" "Fixed · $mtu" ;;
+            *) kv "MTU" "Stable · 512-byte packets" ;;
+        esac
         slowdns_build "$SD"
         kv "Public key" "${pub:-Not generated}"
         section "PACKET PATH"
@@ -829,7 +834,7 @@ PY
         opt 2 "Run diagnostics" "Check UDP listener and NS delegation"
         opt 3 "Change SSH backend" "OpenSSH :22 or Dropbear :109"
         opt 4 "Set resolver" "Save the client resolver"
-        opt 5 "Set MTU" "Enter keeps the current value"
+        opt 5 "Set MTU mode" "Stable, adaptive or fixed"
         opt 6 "Replace server keys" "Generate a new key pair" warn
         opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
         section "SERVICE"
@@ -874,8 +879,20 @@ except Exception:
             4) read -rp "Resolver IP (e.g. 8.8.8.8, 1.1.1.1, or this server's IP): " v
                [ -n "$v" ] && RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "" "$v"
                pause ;;
-            5) read -rp "MTU ceiling [keep $mtu]: " v
-               [ -n "$v" ] && RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "$v"
+            5) echo "  1) Stable    every packet fits a 512-byte response (slowest, current)"
+               echo "  2) Adaptive  start at 512, probe the path and grow"
+               echo "  3) Fixed     use a custom MTU from the start"
+               read -rp "MTU mode [keep $mode]: " v
+               case "$v" in
+                   '') m="" ;; 1) m=stable ;; 2) m=adaptive ;; 3) m=fixed ;;
+                   *) invalid_choice; continue ;;
+               esac
+               v=""
+               case "${m:-$mode}" in
+                   adaptive) read -rp "Largest response size to grow to [keep $mtu]: " v ;;
+                   fixed) read -rp "MTU, 512-4096 [keep $mtu]: " v ;;
+               esac
+               [ -n "$m$v" ] && RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "$v" "" "" "$m"
                pause ;;
             6) RAGNAR_SLOWDNS_ROTATE=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" &&
                    echo "New public key: $(cat "$SD/server.pub" 2>/dev/null)"

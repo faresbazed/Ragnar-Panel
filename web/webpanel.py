@@ -1351,7 +1351,8 @@ def page_services(csrf, flash=""):
         f'<td style="text-align:right"><button class="btn sm grey" type="button" '
         f'onclick="copyById(\'sd-pub\', this)">Copy</button></td></tr>'
         f'<tr><td>Build</td><td colspan="2" class="mono-cell">dnstt-server turbo-v4 (Adaptive EDNS, KCP 10ms + ACKNoDelay, window 2048, 16 workers, smux 16MB)</td></tr>'
-        f'<tr><td>MTU</td><td colspan="2" class="mono-cell">{esc(sd_file("mtu", "1232"))}</td></tr>'
+        f'<tr><td>MTU</td><td colspan="2" class="mono-cell">{esc(sd_file("mtu", "1232"))} '
+        f'({esc(sd_file("mtu_mode", "stable"))})</td></tr>'
         f'<tr><td>Backend</td><td colspan="2" class="mono-cell">{esc(backend_desc)}</td></tr>'
         f'<tr><td>Resolver</td><td colspan="2" class="mono-cell">{esc(sd_file("dns_resolver", "1.1.1.1"))}</td></tr>'
         f"</tbody></table></div>"

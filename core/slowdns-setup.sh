@@ -14,9 +14,15 @@
 #   * their sysctl UDP buffer step, their NAT cleanup/assert block
 #     (IPv4 + IPv6), their Cloudflare API auto-provisioning,
 #     their systemd unit shape (-mtu, NAT ExecStartPre)
+#   * MTU modes (core/slowdns-mtu.go, -mtu-mode):
+#       stable    every packet fits a 512-byte DNS response (default)
+#       adaptive  start at 512, probe the path and grow up to MTU
+#       fixed     size packets for MTU from the start
+#     adaptive and fixed also answer DNS over TCP 53, so a resolver that
+#     stops accepting large responses can still fetch packets in flight
 # What integration changed (plumbing only, no behaviour change):
 #   * config lives in THIS panel's settings.json (keys: ns,
-#     slowdns_mtu, slowdns_resolver, slowdns_target) and keys in
+#     slowdns_mtu, slowdns_mtu_mode, slowdns_resolver, slowdns_target) and keys in
 #     $RAGNAR_DIR/slowdns/; the other panel's files in
 #     /etc/vps-panel/slowdns/ are mirrored on every run so both
 #     layouts always agree (same keypair everywhere).
@@ -25,7 +31,7 @@
 #     the same effective values from the verbatim install).
 #   * keep the operator's saved settings across upgrades and rebuilds.
 #
-# Usage: slowdns-setup.sh [NS] [CF_TOKEN] [MTU] [RESOLVER] [TARGET]
+# Usage: slowdns-setup.sh [NS] [CF_TOKEN] [MTU] [RESOLVER] [TARGET] [MTU_MODE]
 # (same argument order as the other panel's ragnar-slowdns-setup;
 # empty arguments keep the values stored in settings.json)
 # =====================================================================
@@ -36,7 +42,7 @@ SD_DIR="$BASE/slowdns"
 THEIR_DIR="/etc/vps-panel/slowdns"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
-TURBO_VERSION="turbo-v4.2"
+TURBO_VERSION="turbo-v4.3"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 UNIT=/etc/systemd/system/slowdns.service
 mkdir -p "$SD_DIR" "$THEIR_DIR" || exit 1
@@ -53,7 +59,7 @@ if [ -r "$BASE/core/install-state.sh" ]; then
     ragnar_backup_file "$UNIT" || {
         echo "[slowdns-setup] cannot preserve existing SlowDNS service" >&2; exit 1;
     }
-    for file in server.key server.pub .turbo_kcp_patched nameserver mtu dns_resolver target_port; do
+    for file in server.key server.pub .turbo_kcp_patched nameserver mtu mtu_mode dns_resolver target_port; do
         ragnar_backup_file "$THEIR_DIR/$file" || {
             echo "[slowdns-setup] cannot preserve shared SlowDNS file: $file" >&2; exit 1;
         }
@@ -72,9 +78,9 @@ done
 
 CF_TOKEN="${2:-}"
 state_helper="$(dirname "${BASH_SOURCE[0]}")/panel-state.py"
-changes=("${1:-}" "${3:-}" "${4:-}" "${5:-}")
+changes=("${1:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}")
 profile=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-profile "${changes[@]}") || exit 1
-IFS=$'\x1f' read -r NS MTU RESOLVER TARGET <<< "$profile"
+IFS=$'\x1f' read -r NS MTU RESOLVER TARGET MTU_MODE <<< "$profile"
 
 # Replacing a symlink to /dev/null or an empty unit would unmask it.
 if [ -n "$NS" ]; then
@@ -220,6 +226,7 @@ chmod 600 "$THEIR_DIR/server.key" || exit 1
 [ -f "$MARKER" ] && cp "$MARKER" "$THEIR_DIR/.turbo_kcp_patched" 2>/dev/null || true
 printf '%s\n' "$NS" > "$THEIR_DIR/nameserver"
 printf '%s\n' "$MTU" > "$THEIR_DIR/mtu"
+printf '%s\n' "$MTU_MODE" > "$THEIR_DIR/mtu_mode"
 printf '%s\n' "$RESOLVER" > "$THEIR_DIR/dns_resolver"
 printf '%s\n' "$TARGET" > "$THEIR_DIR/target_port"
 RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-key "$SD_DIR/server.pub" "${changes[@]}" || exit 1
@@ -333,7 +340,9 @@ systemctl disable masterdnsvpn 2>/dev/null || true
 IPTABLES_BIN=$(command -v iptables || echo /usr/sbin/iptables)
 IP6TABLES_BIN=$(command -v ip6tables || true)
 firewall_prestart() {
-    local fw loopback port rule
+    local fw loopback port rule proto protos=udp
+    # Only the modes that send large packets need the TCP retry path.
+    [ "$MTU_MODE" = stable ] || protos="udp tcp"
     for fw in "$IPTABLES_BIN" "$IP6TABLES_BIN"; do
         [ -n "$fw" ] || continue
         loopback=127.0.0.0/8
@@ -341,17 +350,21 @@ firewall_prestart() {
         # Escape systemd specifiers and environment expansion in executable paths.
         fw=${fw//%/%%}
         fw=${fw//\$/\$\$}
-        for port in 53 5300 redirect; do
+        for proto in $protos; do for port in 53 5300 redirect; do
             if [ "$port" = redirect ]; then
-                rule="-t nat %s PREROUTING ! -d $loopback -p udp --dport 53 %s -j REDIRECT --to-ports 5300"
+                rule="-t nat %s PREROUTING ! -d $loopback -p $proto --dport 53 %s -j REDIRECT --to-ports 5300"
             else
-                rule="%s INPUT -p udp --dport $port %s -j ACCEPT"
+                rule="%s INPUT -p $proto --dport $port %s -j ACCEPT"
             fi
             printf 'ExecStartPre=-/bin/sh -c "\x27%s\x27 %s || \x27%s\x27 %s || \x27%s\x27 %s"\n' \
                 "$fw" "$(printf -- "$rule" -C '')" \
                 "$fw" "$(printf -- "$rule" -C '-m comment --comment ragnar-slowdns')" \
                 "$fw" "$(printf -- "$rule" -I '-m comment --comment ragnar-slowdns')"
-        done
+        done; done
+        # Stable answers over UDP only: hand TCP 53 back.
+        [ "$MTU_MODE" = stable ] || continue
+        rule="-t nat -D PREROUTING ! -d $loopback -p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300"
+        printf 'ExecStartPre=-/bin/sh -c "while \x27%s\x27 %s 2>/dev/null; do :; done"\n' "$fw" "$rule"
     done
 }
 # Publish complete units only. Invalidate the last successful apply before
@@ -394,14 +407,14 @@ apply_service() {
 MAIN_STAMP="$SD_DIR/.slowdns-applied"
 write_unit "$UNIT" "$MAIN_STAMP" <<EOF || exit 1
 [Unit]
-Description=Ragnar Turbo SlowDNS (DNSTT) Server (UDP 53 -> 5300 -> 127.0.0.1:${TARGET}, MTU ${MTU})
+Description=Ragnar Turbo SlowDNS (DNSTT) Server (UDP 53 -> 5300 -> 127.0.0.1:${TARGET}, MTU ${MTU} ${MTU_MODE})
 After=network.target ssh.service dropbear.service
 
 [Service]
 Type=simple
 LimitNOFILE=1000000
 $(firewall_prestart)
-ExecStart=$BIN -udp :5300 -mtu ${MTU} -privkey-file $SD_DIR/server.key ${NS} 127.0.0.1:${TARGET}
+ExecStart=$BIN -udp :5300 -mtu ${MTU} -mtu-mode ${MTU_MODE} -privkey-file $SD_DIR/server.key ${NS} 127.0.0.1:${TARGET}
 Restart=always
 RestartSec=2
 
@@ -427,4 +440,4 @@ if { [ -n "${RAGNAR_STATE_DIR:-}" ] && [ -e "$RAGNAR_STATE_DIR/registered$SOCKS_
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi
 fi
-say "SlowDNS running: NS ${NS}, MTU ${MTU}, resolver ${RESOLVER}, target 127.0.0.1:${TARGET}"
+say "SlowDNS running: NS ${NS}, MTU ${MTU} (${MTU_MODE}), resolver ${RESOLVER}, target 127.0.0.1:${TARGET}"

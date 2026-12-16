@@ -11,7 +11,9 @@ import ragnar
 BASE = Path(ragnar.BASE)
 SETTINGS = BASE / "settings.json"
 SLOWDNS = (("ns", "nameserver"), ("slowdns_mtu", "mtu"),
-           ("slowdns_resolver", "dns_resolver"), ("slowdns_target", "target_port"))
+           ("slowdns_resolver", "dns_resolver"), ("slowdns_target", "target_port"),
+           ("slowdns_mtu_mode", "mtu_mode"))
+SLOWDNS_MTU_MODES = ("stable", "adaptive", "fixed")
 
 
 def read_object(path):
@@ -78,7 +80,7 @@ def save_settings(command, args):
                 new["domain"] = domain
             if ns:
                 new["ns"] = ns
-            for key, filename in SLOWDNS:
+            for key, filename in SLOWDNS[:4]:  # the sister panel has no MTU mode
                 path = Path(legacy) / filename
                 if not new.get(key) and path.is_file():
                     value = path.read_text().strip()
@@ -97,7 +99,15 @@ def save_settings(command, args):
             if new.get("slowdns_target") == 1080:
                 new["slowdns_target"] = 22
             # Preview proposed settings without committing a rejected change.
-            defaults = ("", 1232, "1.1.1.1", 22)
+            defaults = ("", 1232, "1.1.1.1", 22, "stable")
+            if new.get("slowdns_mtu_mode", "stable") not in SLOWDNS_MTU_MODES:
+                raise ValueError("SlowDNS MTU mode must be stable, adaptive or fixed")
+            # An MTU saved by an older version stays valid in stable mode
+            # until it is changed; the other modes start at 512.
+            if ((new.get("slowdns_mtu") != old.get("slowdns_mtu")
+                 or new.get("slowdns_mtu_mode", "stable") != "stable")
+                    and not 512 <= new.get("slowdns_mtu", 1232) <= 4096):
+                raise ValueError("SlowDNS MTU must be between 512 and 4096")
             fields = [str(default if new.get(key) in (None, "") else new[key])
                       for (key, _), default in zip(SLOWDNS, defaults)]
             if any(c in field for field in fields for c in "\r\n\x1f"):
