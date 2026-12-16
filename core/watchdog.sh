@@ -4,7 +4,7 @@
 # shared port down with it (HAProxy also health-checks and skips dead
 # backends in the meantime).
 services=(haproxy xray sing-box ragnar-wsproxy ragnar-landing dropbear zivpn
-          udp-custom badvpn-udpgw slowdns ragnar-slowdns-socks ragnar-web)
+          udp-custom badvpn-udpgw slowdns ragnar-web)
 
 # is-active succeeds if ANY unit is active. Use the individual states,
 # never the aggregate exit code or a misaligned partial response.

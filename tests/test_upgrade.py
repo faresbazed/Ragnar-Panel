@@ -178,32 +178,53 @@ esac''')
         self.assertIn(f"ConditionFileIsExecutable={gateway}\n", unit.split("[Service]")[0])
         self.assertIn(f"ExecStart={gateway} ", unit)
 
-    def test_upgrade_does_not_replace_masked_slowdns_units(self):
+    def test_upgrade_does_not_replace_masked_slowdns_unit(self):
         self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
-        for service, target in (("slowdns", 22), ("ragnar-slowdns-socks", 1080)):
-            with self.subTest(service=service):
-                settings = json.loads(self.saved["settings.json"])
-                settings["slowdns_target"] = target
-                self.write(self.base / "settings.json", json.dumps(settings))
-                unit = self.host / "etc/systemd/system" / (service + ".service")
-                unit.symlink_to("/dev/null")
-                self.update(ok=False)
-                self.assertEqual(os.readlink(unit), "/dev/null")
-                actions = (self.base / "systemctl.log").read_text().splitlines()
-                for action in ("start", "restart", "enable"):
-                    self.assertNotIn(f"{action} {service}", actions)
-                unit.unlink()
-
-    def test_rejected_masked_backend_does_not_change_saved_target(self):
-        unit = self.host / "etc/systemd/system/ragnar-slowdns-socks.service"
+        settings = json.loads(self.saved["settings.json"])
+        settings["slowdns_target"] = 22
+        self.write(self.base / "settings.json", json.dumps(settings))
+        unit = self.host / "etc/systemd/system/slowdns.service"
         unit.symlink_to("/dev/null")
-        result = subprocess.run(["bash", self.src / "core/slowdns-setup.sh", "", "", "", "", "1080"],
+        self.update(ok=False)
+        self.assertEqual(os.readlink(unit), "/dev/null")
+        actions = (self.base / "systemctl.log").read_text().splitlines()
+        for action in ("start", "restart", "enable"):
+            self.assertNotIn(f"{action} slowdns", actions)
+        unit.unlink()
+
+    def test_rejected_masked_unit_does_not_change_saved_target(self):
+        unit = self.host / "etc/systemd/system/slowdns.service"
+        unit.symlink_to("/dev/null")
+        result = subprocess.run(["bash", self.src / "core/slowdns-setup.sh", "", "", "", "", "22"],
                                 env=self.env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("masked", result.stdout)
         self.assertEqual((self.base / "settings.json").read_text(), self.saved["settings.json"])
-        self.update()
         self.assertEqual(os.readlink(unit), "/dev/null")
+
+    def test_upgrade_removes_retired_slowdns_socks_backend_and_migrates_target(self):
+        self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
+        settings = json.loads(self.saved["settings.json"])
+        settings["slowdns_target"] = 1080
+        self.write(self.base / "settings.json", json.dumps(settings))
+        socks_script = self.base / "core/slowdns-socks.py"
+        socks_stamp = self.base / "slowdns/.socks-applied"
+        socks_unit = self.host / "etc/systemd/system/ragnar-slowdns-socks.service"
+        self.write(socks_script, "# legacy socks backend\n", 0o755)
+        self.write(socks_stamp, "old-digest\n")
+        self.write(socks_unit, "[Unit]\nDescription=Legacy SOCKS5\n")
+        self.update()
+        self.assertFalse(socks_script.exists())
+        self.assertFalse(socks_stamp.exists())
+        self.assertFalse(socks_unit.exists())
+        updated = json.loads((self.base / "settings.json").read_text())
+        self.assertEqual(updated["slowdns_target"], 22)
+        unit = (self.host / "etc/systemd/system/slowdns.service").read_text()
+        self.assertIn("127.0.0.1:22", unit)
+        self.assertNotIn("ragnar-slowdns-socks", unit)
+        actions = (self.base / "systemctl.log").read_text().splitlines()
+        self.assertIn("stop ragnar-slowdns-socks", actions)
+        self.assertIn("disable ragnar-slowdns-socks", actions)
 
     def test_upgrade_preserves_identical_linked_slowdns_unit(self):
         self.update()
