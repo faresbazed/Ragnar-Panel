@@ -132,7 +132,8 @@ class SlowDNSSetupTests(unittest.TestCase):
                         'p.write_text(json.dumps(rules))\n'
                     )
                 state.write_text(json.dumps(rules))
-                lines = [line for line in unit.read_text().splitlines() if line.startswith("ExecStartPre=")]
+                lines = [line for line in unit.read_text().splitlines()
+                         if line.startswith("ExecStartPre=") and " -D " not in line]
                 self.assertEqual(len(lines), 6)
                 for _ in range(2):
                     for line in lines:
@@ -220,7 +221,10 @@ class SlowDNSSetupTests(unittest.TestCase):
     def test_mtu_mode_is_saved_and_applied(self):
         _, unit, _ = self.run_setup("ns.example.com")
         self.assertIn(" -mtu 1232 -mtu-mode stable ", unit)
-        self.assertNotIn("-p tcp", unit)
+        # Stable takes no TCP, and gives back a redirect an earlier mode added.
+        self.assertNotIn("INPUT -p tcp", unit)
+        self.assertNotIn("-p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300 ||", unit)
+        self.assertIn("-t nat -D PREROUTING ! -d 127.0.0.0/8 -p tcp --dport 53", unit)
         for mode, mtu in (("adaptive", ""), ("fixed", "900")):
             with self.subTest(mode=mode):
                 commands, unit, _ = self.run_setup("ns.example.com", reapply=["", "", mtu, "", "", mode])

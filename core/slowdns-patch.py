@@ -276,7 +276,7 @@ def patch_main(text):
             "\t\t\tif respLimit <= 0 {\n"
             "\t\t\t\trespLimit = maxUDPPayload\n"
             "\t\t\t}\n"
-            "\t\t\tplan = planResponse(rec.ClientID, respLimit)\n"
+            "\t\t\tplan = planResponse(rec.ClientID, rec.Addr, respLimit)\n"
             "\t\t\tlimit := adaptivePayloadLimit(rec.Resp, plan.limit)\n"
             "\t\t\tif limit <= 0 {\n"
             "\t\t\t\tlimit = maxEncodedPayload\n"

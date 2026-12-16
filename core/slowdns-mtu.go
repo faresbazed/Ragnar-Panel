@@ -35,6 +35,7 @@ const (
 	tcpResponseSize = 4096 // the dnstt client advertises and reads this much
 
 	kcpHeaderLen = 24
+	kcpMaxMTU    = 1500 // kcp-go refuses anything larger
 	kcpCmdPush   = 81
 
 	advertBucket    = 15 * time.Second // growth waits out a mixed resolver pool
@@ -48,8 +49,9 @@ const (
 	sessionIdle     = 2 * time.Minute
 	maxSessions     = 4096
 
-	tcpMaxConns = 256
-	tcpIdle     = 10 * time.Second
+	tcpMaxConns  = 256
+	tcpWriteWait = 100 * time.Millisecond
+	tcpIdle      = 10 * time.Second
 )
 
 var (
@@ -74,6 +76,9 @@ func mtuFor(udpSize int) int {
 	mtu, ok := mtuCache[udpSize]
 	if !ok {
 		mtu = computeMaxEncodedPayload(udpSize) - 2
+		if mtu > kcpMaxMTU {
+			mtu = kcpMaxMTU // larger responses carry several packets
+		}
 		mtuCache[udpSize] = mtu
 	}
 	return mtu
@@ -248,12 +253,12 @@ type responsePlan struct {
 	tc       bool
 }
 
-func planResponse(id turbotunnel.ClientID, advert int) *responsePlan {
+func planResponse(id turbotunnel.ClientID, addr net.Addr, advert int) *responsePlan {
 	plan := &responsePlan{id: id, advert: advert, limit: advert}
 	if mtuMode == "stable" {
 		return plan
 	}
-	if advert > maxUDPPayload {
+	if _, tcp := addr.(*tcpPeer); tcp {
 		// A TCP query says nothing about the UDP path, and what it
 		// delivers proves nothing either.
 		if st := lookupPath(id, false); st != nil {
@@ -317,6 +322,12 @@ func (plan *responsePlan) deferOversize(p []byte) bool {
 	now := time.Now()
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	// A query that allows the packet again carries it, and proves the size
+	// again when the packet is a probe, as long as that is delivering.
+	if now.Sub(st.progressAt) <= rescueTimeout &&
+		2+len(p) <= adaptivePayloadLimit(plan.resp, plan.advert) {
+		return false
+	}
 	// Switch method whenever the current one has stopped delivering.
 	if now.Sub(st.rescueUsed) > rescueTimeout {
 		// The first oversized packet in a while: give this method a full
@@ -570,9 +581,12 @@ func (mux *dnsMux) WriteTo(p []byte, addr net.Addr) (int, error) {
 	}
 	peer.mu.Lock()
 	defer peer.mu.Unlock()
-	peer.conn.SetWriteDeadline(time.Now().Add(tcpIdle))
+	// A peer that does not read must not hold up the other clients' responses.
 	// A failed TCP write only loses this response; KCP sends the data again.
-	peer.conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(p))), p...))
+	peer.conn.SetWriteDeadline(time.Now().Add(tcpWriteWait))
+	if _, err := peer.conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(p))), p...)); err != nil {
+		peer.conn.Close()
+	}
 	return len(p), nil
 }
 

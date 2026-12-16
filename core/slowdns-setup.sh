@@ -361,6 +361,10 @@ firewall_prestart() {
                 "$fw" "$(printf -- "$rule" -C '-m comment --comment ragnar-slowdns')" \
                 "$fw" "$(printf -- "$rule" -I '-m comment --comment ragnar-slowdns')"
         done; done
+        # Stable answers over UDP only: hand TCP 53 back.
+        [ "$MTU_MODE" = stable ] || continue
+        rule="-t nat -D PREROUTING ! -d $loopback -p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300"
+        printf 'ExecStartPre=-/bin/sh -c "while \x27%s\x27 %s 2>/dev/null; do :; done"\n' "$fw" "$rule"
     done
 }
 # Publish complete units only. Invalidate the last successful apply before

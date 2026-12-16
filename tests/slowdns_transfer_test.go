@@ -220,6 +220,9 @@ func TestMTUModes(t *testing.T) {
 			t.Errorf("%s: MTU %d, %v; want %d", mode, got, err, want)
 		}
 	}
+	if mtu := mtuFor(4096); mtu > 1500 {
+		t.Errorf("MTU %d for 4096 bytes is more than KCP accepts", mtu)
+	}
 	mtuMode = "auto"
 	if _, err := initialMTU(); err == nil {
 		t.Error("unknown mode accepted")
