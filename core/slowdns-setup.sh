@@ -83,6 +83,17 @@ state_helper="$(dirname "${BASH_SOURCE[0]}")/panel-state.py"
 profile=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-settings "${1:-}" "${3:-}" "${4:-}" "${5:-}") || exit 1
 IFS=$'\x1f' read -r NS MTU RESOLVER TARGET <<< "$profile"
 
+# Replacing a symlink to /dev/null or an empty unit would unmask it.
+if [ -n "$NS" ]; then
+    for unit in "$UNIT" "$SOCKS_UNIT"; do
+        if [ "$unit" = "$SOCKS_UNIT" ] && [ "$TARGET" != 1080 ]; then continue; fi
+        if [[ -L "$unit" || ( -e "$unit" && ! -s "$unit" ) ]]; then
+            say "ERROR: refusing to replace masked or linked unit $unit"
+            exit 1
+        fi
+    done
+fi
+
 # ---------------------------------------------------------------------
 # 1. Kernel UDP buffers (only raise floors/ceilings, never lower;
 #    dnstt-server sets 16 MB per-socket UDP buffers directly so we do

@@ -168,6 +168,22 @@ esac''')
         self.assertEqual(self.status()["state"], "uptodate")
         self.assertEqual(len(self.backups()), 2)
 
+    def test_upgrade_does_not_replace_masked_slowdns_units(self):
+        self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
+        for service, target in (("slowdns", 22), ("ragnar-slowdns-socks", 1080)):
+            with self.subTest(service=service):
+                settings = json.loads(self.saved["settings.json"])
+                settings["slowdns_target"] = target
+                self.write(self.base / "settings.json", json.dumps(settings))
+                unit = self.host / "etc/systemd/system" / (service + ".service")
+                unit.symlink_to("/dev/null")
+                self.update(ok=False)
+                self.assertEqual(os.readlink(unit), "/dev/null")
+                actions = (self.base / "systemctl.log").read_text().splitlines()
+                for action in ("start", "restart", "enable"):
+                    self.assertNotIn(f"{action} {service}", actions)
+                unit.unlink()
+
     def test_failed_install_stays_retryable(self):
         run = self.update(ok=False, FAIL_HAPROXY="1")
         self.assertIn("[FAIL] Installer failed", run.stderr)
