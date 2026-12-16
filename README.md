@@ -204,7 +204,10 @@ conntrack headroom, `LimitNOFILE` everywhere.
   speed test, listening ports
 - **Clear RAM**, **Reboot VPS**, **Uninstall** — all in the menu
 - `ragnar-check.timer` enforces expiry/quota/IP limits every minute;
-  `ragnar-watchdog.timer` restarts any dead service every minute
+  `ragnar-watchdog.timer` checks services every minute and queues starts
+  for failed or inactive enabled services without waiting for each startup.
+  It leaves services in transition alone. If the BadVPN executable is
+  missing, systemd skips its start instead of retrying every two seconds.
 - SSH traffic accounting uses per-socket `ss -tnpi` byte counters
   (iptables owner-match cannot see daemon relay traffic — accepted
   sockets belong to the root listener); this also captures SlowDNS sessions

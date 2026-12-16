@@ -168,6 +168,16 @@ esac''')
         self.assertEqual(self.status()["state"], "uptodate")
         self.assertEqual(len(self.backups()), 2)
 
+    def test_missing_gateway_binary_guards_against_restart_loop(self):
+        gateway = self.host / "usr/local/bin/badvpn-udpgw"
+        gateway.unlink()
+        self.shim("wget", "exit 1")
+        run = self.update()
+        self.assertIn("badvpn-udpgw download failed", run.stdout + run.stderr)
+        unit = (self.host / "etc/systemd/system/badvpn-udpgw.service").read_text()
+        self.assertIn(f"ConditionFileIsExecutable={gateway}\n", unit.split("[Service]")[0])
+        self.assertIn(f"ExecStart={gateway} ", unit)
+
     def test_upgrade_does_not_replace_masked_slowdns_units(self):
         self.shim("systemctl", 'echo "$*" >> "$RAGNAR_DIR/systemctl.log"')
         for service, target in (("slowdns", 22), ("ragnar-slowdns-socks", 1080)):
