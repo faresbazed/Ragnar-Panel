@@ -268,6 +268,7 @@ with patch.object(ragnar.pwd, 'getpwnam'), patch.object(ragnar.subprocess, 'run'
                   return_value=subprocess.CompletedProcess([], 8, '', error)):
     msg = webpanel.do_user_action('ssh', {'op': 'delete', 'user': 'busy-web-user'})
 assert msg.startswith('Error:') and error in msg, msg
+assert 'log out' in msg and 'retry' in msg, msg
 assert 'busy-web-user' in ragnar.load_ssh()
 """
         with tempfile.TemporaryDirectory() as base:

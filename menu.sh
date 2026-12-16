@@ -463,11 +463,18 @@ ssh_edit() {
     pause
 }
 ssh_del() {
-    local u a
+    local u a result rc line
     page_header "Delete SSH account" "This removes the account and its access to the host."
     read -rp "  Username to delete: " u
     read -rp "  Delete '${u:-<not set>}'? [y/N] " a
-    case "$a" in y|Y) python3 "$CORE" ssh-del "$u" ;; *) echo "No changes made." ;; esac
+    [[ $a == [yY] ]] || echo "No changes made."
+    while [[ $a == [yY] ]]; do
+        rc=0
+        result=$(python3 "$CORE" ssh-del "$u" --menu) || rc=$?
+        while IFS= read -r line; do paragraph "$line"; done <<<"$result"
+        (( rc == 8 )) || break
+        read -rp "  Retry deleting '$u'? [y/N] " a || break
+    done
     pause
 }
 ssh_menu() {

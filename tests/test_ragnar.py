@@ -436,7 +436,7 @@ class TestSSHDeletion(unittest.TestCase):
             account = R.ssh_add(username, "password", 30, 10, 1)
             with patch.object(R.subprocess, "run", return_value=subprocess.CompletedProcess(
                     command, 8, "", error + "\n")) as run, \
-                 patch.object(R.pwd, "getpwnam"), \
+                 patch.object(R.pwd, "getpwnam", side_effect=KeyError(username)), \
                  patch.object(R, "sync_udp_custom") as sync, \
                  contextlib.redirect_stdout(io.StringIO()) as output:
                 rc = R.main(["ssh-del", username])
@@ -446,7 +446,10 @@ class TestSSHDeletion(unittest.TestCase):
                 self.assertEqual(R.load_ssh().get(username), account)
             with self.subTest(check="CLI result"):
                 self.assertEqual(rc, 1, output.getvalue().strip())
-                self.assertIn(error, json.loads(output.getvalue())["error"])
+                message = json.loads(output.getvalue())["error"]
+                self.assertIn(error, message)
+                self.assertIn("log out", message)
+                self.assertIn("retry", message)
             with self.subTest(check="UDP Custom sync"):
                 sync.assert_not_called()
 
