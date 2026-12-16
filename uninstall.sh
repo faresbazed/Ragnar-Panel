@@ -140,18 +140,20 @@ for spec in "tcp 22" "tcp 80" "tcp 443" "tcp 109" "tcp 143" \
     delete_rule iptables filter ufw-user-input -p "$1" --dport "$2" \
         -m comment --comment ragnar-panel -j ACCEPT
 done
-for port in 53 5300; do
-    delete_rule iptables filter INPUT -p udp --dport "$port" \
-        -m comment --comment ragnar-slowdns -j ACCEPT
-    if command -v ip6tables >/dev/null 2>&1; then
-        delete_rule ip6tables filter INPUT -p udp --dport "$port" \
+for proto in udp tcp; do
+    for port in 53 5300; do
+        delete_rule iptables filter INPUT -p "$proto" --dport "$port" \
             -m comment --comment ragnar-slowdns -j ACCEPT
-    fi
+        if command -v ip6tables >/dev/null 2>&1; then
+            delete_rule ip6tables filter INPUT -p "$proto" --dport "$port" \
+                -m comment --comment ragnar-slowdns -j ACCEPT
+        fi
+    done
+    delete_rule iptables nat PREROUTING ! -d 127.0.0.0/8 -p "$proto" --dport 53 \
+        -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300
+    delete_rule ip6tables nat PREROUTING ! -d ::1/128 -p "$proto" --dport 53 \
+        -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300
 done
-delete_rule iptables nat PREROUTING ! -d 127.0.0.0/8 -p udp --dport 53 \
-    -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300
-delete_rule ip6tables nat PREROUTING ! -d ::1/128 -p udp --dport 53 \
-    -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300
 # udp-custom (stopped above) inserts these untagged rules itself on every start.
 if registered /etc/systemd/system/udp-custom.service && [ -f "$STATE_DIR/udp-custom-before" ]; then
     current=$(ragnar_udp_custom_rules) || die "Cannot read UDP Custom firewall rules; state retained."
@@ -304,7 +306,7 @@ detail FILES "$muted" "Restoring recorded files and cleaning up owned components
 if sister_panel_present; then
     # Restore pre-existing SlowDNS files; don't delete a shared key or binary
     # just because the other panel started using it after this installation.
-    for path in /usr/local/bin/dnstt-server /etc/vps-panel/slowdns/{server.key,server.pub,.turbo_kcp_patched,nameserver,mtu,dns_resolver,target_port}; do
+    for path in /usr/local/bin/dnstt-server /etc/vps-panel/slowdns/{server.key,server.pub,.turbo_kcp_patched,nameserver,mtu,mtu_mode,dns_resolver,target_port}; do
         if [ ! -s "$STATE_DIR/registered$path" ] && [ ! -e "$STATE_DIR/original$path" ] && [ ! -L "$STATE_DIR/original$path" ]; then
             keep_live+=("$path")
         fi

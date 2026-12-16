@@ -160,11 +160,20 @@ fi
         self.assertIn("REBUILD=1 ARGS=0", text)
         self.assertIn("SlowDNS rebuild or setup failed", text)
 
+    def test_mtu_mode_menu_passes_mode_and_size(self):
+        (self.core / "slowdns-setup.sh").write_text('printf "ARGS=%s|" "$@"; echo\n')
+        (self.base / "settings.json").write_text('{"slowdns_mtu":1400,"slowdns_mtu_mode":"adaptive"}')
+        text = self.render("slowdns", 80, keys="5\n3\n900\n\n0\n")
+        self.assertRegex(text, r"MTU\s+Adaptive · 512 up to 1400")
+        self.assertIn("ARGS=|ARGS=|ARGS=900|ARGS=|ARGS=|ARGS=fixed|", text)
+        text = self.render("slowdns", 80, keys="5\n1\n\n0\n")
+        self.assertIn("ARGS=|ARGS=|ARGS=|ARGS=|ARGS=|ARGS=stable|", text)
+
     def test_empty_fields_keep_their_positions(self):
         (self.base / "settings.json").write_text('{"slowdns_target":109,"slowdns_mtu":1400}')
         text = self.render("slowdns", 80)
         for pattern in (r"Nameserver\s+Not set", r"Public key\s+Not generated",
-                        r"Resolver\s+1\.1\.1\.1:53", r"SSH\s+127\.0\.0\.1:109", r"MTU\s+1400"):
+                        r"Resolver\s+1\.1\.1\.1:53", r"SSH\s+127\.0\.0\.1:109", r"MTU\s+Stable"):
             self.assertRegex(text, pattern)
         dashboard = self.render("dashboard", 80)
         self.assertRegex(dashboard, r"│ 14\s+│ 3\s+│ 1.2 GiB\s+│ 8.4 GiB")

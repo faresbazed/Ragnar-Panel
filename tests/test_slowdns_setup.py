@@ -21,7 +21,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.2\n", target="",
+                  existing=False, fail_insert=False, marker="turbo-v4.3\n", target="",
                   reapply=None, fail_once="", rotate=False, existing_socks_unit=None):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
@@ -217,6 +217,22 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("new.example.com", unit)
         self.assertIn("systemctl restart slowdns", commands)
 
+    def test_mtu_mode_is_saved_and_applied(self):
+        _, unit, _ = self.run_setup("ns.example.com")
+        self.assertIn(" -mtu 1232 -mtu-mode stable ", unit)
+        self.assertNotIn("-p tcp", unit)
+        for mode, mtu in (("adaptive", ""), ("fixed", "900")):
+            with self.subTest(mode=mode):
+                commands, unit, _ = self.run_setup("ns.example.com", reapply=["", "", mtu, "", "", mode])
+                self.assertIn(f" -mtu {mtu or 1232} -mtu-mode {mode} ", unit)
+                self.assertIn("systemctl restart slowdns", commands)
+                # Large packets need the resolver's TCP retry to reach the server.
+                self.assertEqual(unit.count("-p tcp --dport 53 -m comment --comment ragnar-slowdns "
+                                            "-j REDIRECT --to-ports 5300"), 4)
+        for args in (["", "", "", "", "", "auto"], ["", "", "100"]):
+            with self.subTest(args=args), self.assertRaises(AssertionError):
+                self.run_setup("ns.example.com", reapply=args)
+
     def test_rotation_preserves_identity_on_failure_and_applies_new_keys_on_success(self):
         commands, _, _ = self.run_setup("ns.example.com", reapply=[], rotate=True)
         self.assertIn("systemctl restart slowdns", commands)
@@ -292,10 +308,12 @@ type record struct {
 func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch chan<- *record) error {
 \t\tresp, payload := responseFor(&query, domain)
 \t\tif n == len(clientID) {
+\t\t\tttConn.QueueIncoming(p, clientID)
 \t\t}
 \t\t\tcase ch <- &record{resp, addr, clientID}:
 }
 func sendLoop() {
+\t\tif rec.Resp.Rcode() == dns.RcodeNoError && len(rec.Resp.Question) == 1 {
 \t\t\tlimit := maxEncodedPayload
 \t\t\ttimer := time.NewTimer(maxResponseDelay)
 \t\t\ttimerExpired := false
@@ -306,10 +324,17 @@ func sendLoop() {
 \t\t\t\tif len(p) == 0 {
 \t\t\t\t\tbreak
 \t\t\t\t}
+\t\t\t\tif payload.Len() == 0 {
+\t\t\t\t\t// No packet length check for the first
+\t\t\t\t\t// packet.
+\t\t\t\t}
+\t\t\t\tbinary.Write(&payload, binary.BigEndian, uint16(len(p)))
 \t\t\t}
 \t\t\tif !timerExpired && !timer.Stop() {
 \t\t\t\t<-timer.C
 \t\t\t}
+\t\t\trec.Resp.Answer[0].Data = dns.EncodeRDataTXT(payload.Bytes())
+\t\t}
 \t\tif len(buf) > maxUDPPayload {
 \t\t\tlog.Printf("truncating response of %d bytes to max of %d", len(buf), maxUDPPayload)
 \t\t\tbuf = buf[:maxUDPPayload]
@@ -392,9 +417,11 @@ func main() {
             self.assertIn('log.Printf("end session %08x", conn.GetConv())\n\t\t\t\tconn.Close()', source)
             self.assertNotIn("clientSessions", source)
             self.assertNotIn("clientMaxUDP", source)
-            self.assertIn("mtu := sessionMTU()", source)
+            self.assertIn("mtu, mtuErr := initialMTU()", source)
+            self.assertIn("trackSession(conn)", source)
+            self.assertIn("dnsConn = withTCPFallback(dnsConn)", source)
             self.assertIn("return computeMaxEncodedPayload(min(maxUDPPayload, 512)) - 2", source)
-            self.assertIn("limit := adaptivePayloadLimit(rec.Resp, respLimit)", source)
+            self.assertIn("limit := adaptivePayloadLimit(rec.Resp, plan.limit)", source)
             self.assertIn("truncLimit := rec.MaxUDP", source)
 
         with self.assertRaises(ValueError):
@@ -408,8 +435,7 @@ func main() {
             load_patch_module().patch_tree(tree)
             shutil.copy(ROOT / "tests/slowdns_transfer_test.go", tree / "dnstt-server")
             subprocess.run(
-                ["go", "test", "-count=1", "-timeout=10s", "-run", "^TestOutstandingDataSurvivesSmallerResponses$",
-                 "./dnstt-server"],
+                ["go", "test", "-count=1", "-timeout=60s", "./dnstt-server"],
                 cwd=tree, check=True, timeout=120,
                 env={**os.environ, "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOWORK": "off"},
             )

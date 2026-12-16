@@ -183,7 +183,15 @@ conntrack headroom, `LimitNOFILE` everywhere.
   `/etc/vps-panel/slowdns/` layout mirrored on every run. The
   SlowDNS menu mirrors their manager: nameserver + CF token,
   diagnostic, SSH backend switch (OpenSSH 22 ⇄ Dropbear 109),
-  resolver, MTU, key regeneration, and rebuild. Rebuilding keeps the
+  resolver, MTU mode, key regeneration, and rebuild. The MTU mode is
+  **stable** (default: every packet fits a 512-byte DNS response),
+  **adaptive** (start at 512, probe the path with a data-free response
+  and grow up to the saved MTU; a failed probe changes nothing) or
+  **fixed** (size packets for the saved MTU from the first one).
+  Adaptive and fixed are faster on resolvers that accept large
+  responses, and also answer DNS over TCP 53 so that a resolver that
+  later accepts less can still fetch the packets already in flight;
+  keep TCP 53 reachable when using them. Rebuilding keeps the
   saved settings and keys and replaces the executable only after a
   successful build. Diagnostics do not restart services. The first
   setup after upgrading applies the new units once; subsequent runs

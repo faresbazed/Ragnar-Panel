@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4.2"
+TURBO_VERSION = "turbo-v4.3"
+MTU_MODES = Path(__file__).with_name("slowdns-mtu.go")
 
 
 def _sub_once(text, pattern, repl, label, flags=0):
@@ -114,8 +115,25 @@ def patch_main(text):
     text = _sub_once(
         text,
         r"mtu := maxEncodedPayload - 2\b",
-        "mtu := sessionMTU()",
-        "session MTU for the minimum supported DNS response",
+        (
+            "mtu, mtuErr := initialMTU()\n"
+            "\tif mtuErr != nil {\n"
+            "\t\treturn mtuErr\n"
+            "\t}"
+        ),
+        "session MTU for the selected MTU mode",
+    )
+    text = _sub_once(
+        text,
+        r"(\t\tif rc := conn\.SetMtu\(mtu\); !rc \{\n\t\t\tpanic\(rc\)\n\t\t\}\n)",
+        r"\1\t\ttrackSession(conn)\n",
+        "track sessions for adaptive MTU",
+    )
+    text = _sub_once(
+        text,
+        r"(\t+)(ttConn\.QueueIncoming\(p, clientID\))",
+        r"\1observeIncoming(clientID, p)\n\1\2",
+        "observe client acknowledgements",
     )
 
     # 3. Larger responses may still pack multiple complete packets.
@@ -164,7 +182,10 @@ def patch_main(text):
     text = _sub_once(
         text,
         r"resp, payload := responseFor\(&query, domain\)",
-        "resp, payload, respMaxUDP := responseFor(&query, domain)",
+        (
+            "resp, payload, respMaxUDP := responseFor(&query, domain)\n"
+            "\t\trespMaxUDP = transportLimit(addr, respMaxUDP)"
+        ),
         "recvLoop responseFor call",
     )
     text = _sub_once(
@@ -188,7 +209,8 @@ def patch_main(text):
             '\t\tif uc, ok := dnsConn.(*net.UDPConn); ok {\n'
             '\t\t\t_ = uc.SetReadBuffer(16 * 1024 * 1024)\n'
             '\t\t\t_ = uc.SetWriteBuffer(16 * 1024 * 1024)\n'
-            '\t\t}'
+            '\t\t}\n'
+            '\t\tdnsConn = withTCPFallback(dnsConn)'
         ),
         "UDP socket buffers",
     )
@@ -254,12 +276,44 @@ def patch_main(text):
             "\t\t\tif respLimit <= 0 {\n"
             "\t\t\t\trespLimit = maxUDPPayload\n"
             "\t\t\t}\n"
-            "\t\t\tlimit := adaptivePayloadLimit(rec.Resp, respLimit)\n"
+            "\t\t\tplan = planResponse(rec.ClientID, respLimit)\n"
+            "\t\t\tlimit := adaptivePayloadLimit(rec.Resp, plan.limit)\n"
             "\t\t\tif limit <= 0 {\n"
             "\t\t\t\tlimit = maxEncodedPayload\n"
             "\t\t\t}\n"
+            "\t\t\tplan.start(rec.Resp, limit)\n"
         ),
         "sendLoop adaptive payload limit",
+    )
+    text = _sub_once(
+        text,
+        r"(\t\tif rec\.Resp\.Rcode\(\) == dns\.RcodeNoError && len\(rec\.Resp\.Question\) == 1 \{\n)",
+        r"\t\tvar plan *responsePlan\n\1",
+        "sendLoop response plan",
+    )
+    # A first packet that cannot fit may wait for the resolver's TCP retry.
+    text = _sub_once(
+        text,
+        r"(\t+)if payload\.Len\(\) == 0 \{\n(\t+// No packet length check)",
+        (
+            r"\1if payload.Len() == 0 && plan.deferOversize(p) {\n"
+            r"\1\tttConn.Stash(p, rec.ClientID)\n"
+            r"\1\tbreak\n"
+            r"\1} else if payload.Len() == 0 {\n\2"
+        ),
+        "sendLoop oversized packet rescue",
+    )
+    text = _sub_once(
+        text,
+        r"(\t+)(binary\.Write\(&payload, binary\.BigEndian, uint16\(len\(p\)\)\))",
+        r"\1plan.packet(p)\n\1\2",
+        "sendLoop packet accounting",
+    )
+    text = _sub_once(
+        text,
+        r"(\t+)(rec\.Resp\.Answer\[0\]\.Data = dns\.EncodeRDataTXT\(payload\.Bytes\(\)\))",
+        r"\1plan.finish(&payload)\n\1\2",
+        "sendLoop probe padding",
     )
     text = _sub_once(
         text,
@@ -272,6 +326,12 @@ def patch_main(text):
             "\t\ttruncLimit := rec.MaxUDP\n"
             "\t\tif truncLimit <= 0 {\n"
             "\t\t\ttruncLimit = maxUDPPayload\n"
+            "\t\t}\n"
+            "\t\tif plan != nil {\n"
+            "\t\t\ttruncLimit = plan.truncLimit(truncLimit, len(buf))\n"
+            "\t\t\tif plan.tc {\n"
+            "\t\t\t\tbuf[2] |= 0x02 // TC = 1: retry over TCP\n"
+            "\t\t\t}\n"
             "\t\t}\n"
             "\t\tif len(buf) > truncLimit {\n"
             "\t\t\tlog.Printf(\"truncating response of %d bytes to max of %d\", len(buf), truncLimit)\n"
@@ -345,7 +405,13 @@ def patch_tree(root):
         raise ValueError(f"not a dnstt source tree: {root}")
     consts_path.write_text(patch_consts(consts_path.read_text()))
     remotemap_path.write_text(patch_remotemap(remotemap_path.read_text()))
-    main_path.write_text(patch_main(main_path.read_text()))
+    main = main_path.read_text()
+    module = re.search(r'"([^"\n]+)/turbotunnel"', main)
+    if not module:
+        raise ValueError("failed to apply patch step: dnstt module path")
+    main_path.write_text(patch_main(main))
+    (main_path.parent / "ragnar_mtu.go").write_text(
+        MTU_MODES.read_text().replace("www.bamsoftware.com/git/dnstt.git", module.group(1)))
 
 
 if __name__ == "__main__":

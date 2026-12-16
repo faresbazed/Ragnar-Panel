@@ -1,0 +1,585 @@
+package main
+
+// Ragnar SlowDNS MTU modes (-mtu-mode).
+//
+//   stable    Every KCP segment fits the 512-byte DNS minimum, so data that
+//             is already in flight can always be retransmitted.
+//   adaptive  Each session starts like stable, proves a larger response size
+//             with a probe, and only then grows.
+//   fixed     Segments are sized for the -mtu value from the first packet.
+//
+// KCP cannot re-cut a segment once it has a sequence number, and kcp-go
+// panics if the MTU is lowered below a segment it still holds, so a session's
+// MTU only ever grows. When a later query allows less than a segment needs,
+// the segment is rescued instead: it is sent at a size the path has already
+// carried, or the resolver is told to retry over TCP (TC=1), where it fits.
+
+import (
+	"bytes"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/xtaci/kcp-go/v5"
+	"www.bamsoftware.com/git/dnstt.git/dns"
+	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
+)
+
+const (
+	minResponseSize = 512  // every resolver must accept this much
+	tcpResponseSize = 4096 // the dnstt client advertises and reads this much
+
+	kcpHeaderLen = 24
+	kcpCmdPush   = 81
+
+	advertBucket    = 15 * time.Second // growth waits out a mixed resolver pool
+	probeTimeoutMin = 300 * time.Millisecond
+	probeTimeoutMax = 1 * time.Second
+	probeRetry      = 1 * time.Second
+	probeStep       = 32 // stop searching when the gap is smaller than this
+	rescueTimeout   = 2 * time.Second
+	failBackoffMin  = 1 * time.Minute
+	failBackoffMax  = 16 * time.Minute
+	sessionIdle     = 2 * time.Minute
+	maxSessions     = 4096
+
+	tcpMaxConns = 256
+	tcpIdle     = 10 * time.Second
+)
+
+var (
+	mtuMode = "stable"
+
+	mtuCacheMu sync.Mutex
+	mtuCache   = map[int]int{}
+
+	pathsMu    sync.Mutex
+	paths      = map[turbotunnel.ClientID]*pathState{}
+	pathsSwept time.Time
+)
+
+func init() {
+	flag.StringVar(&mtuMode, "mtu-mode", mtuMode, "stable, adaptive or fixed")
+}
+
+// mtuFor returns the KCP MTU whose packets fit any response of udpSize bytes.
+func mtuFor(udpSize int) int {
+	mtuCacheMu.Lock()
+	defer mtuCacheMu.Unlock()
+	mtu, ok := mtuCache[udpSize]
+	if !ok {
+		mtu = computeMaxEncodedPayload(udpSize) - 2
+		mtuCache[udpSize] = mtu
+	}
+	return mtu
+}
+
+func initialMTU() (int, error) {
+	switch mtuMode {
+	case "stable", "adaptive":
+		return sessionMTU(), nil
+	case "fixed":
+		return mtuFor(maxUDPPayload), nil
+	}
+	return 0, fmt.Errorf("unknown -mtu-mode %q (want stable, adaptive or fixed)", mtuMode)
+}
+
+// pathState is what the server has learned about one client's DNS path.
+type pathState struct {
+	mu   sync.Mutex
+	conn *kcp.UDPSession
+	seen time.Time
+
+	size     int // response size the KCP MTU is derived from; never lowered
+	verified int // largest response size a probe has proven and no query has undercut
+	trusted  int // largest size ever proven
+
+	advertCur, advertPrev int
+	advertSince           time.Time
+
+	// A probe sends one new segment only in responses padded to probeSize.
+	// The client can acknowledge it only if such a response arrived.
+	probeSize  int
+	probeSN    uint32
+	probeSent  time.Time
+	probeShort int // bytes by which the smallest padded response fell short
+	nextProbe  time.Time
+	maxSN      uint32 // sequence numbers below this have been sent before
+
+	failSize    int // probes of this size and above were lost
+	failUntil   time.Time
+	failBackoff time.Duration
+
+	una        uint32 // next sequence number the client expects
+	progressAt time.Time
+	rescueTC   bool // rescue over TCP rather than with an oversized response
+	rescueAt   time.Time
+	rescueUsed time.Time
+}
+
+func lookupPath(id turbotunnel.ClientID, create bool) *pathState {
+	now := time.Now()
+	pathsMu.Lock()
+	defer pathsMu.Unlock()
+	if now.Sub(pathsSwept) > sessionIdle/2 || (create && len(paths) >= maxSessions) {
+		pathsSwept = now
+		for k, st := range paths {
+			st.mu.Lock()
+			idle := now.Sub(st.seen)
+			st.mu.Unlock()
+			if idle > sessionIdle {
+				delete(paths, k)
+			}
+		}
+	}
+	st := paths[id]
+	if st == nil && create && len(paths) < maxSessions {
+		// A TCP retry is what a resolver does anyway when an answer does
+		// not fit, so it is the first rescue to try.
+		st = &pathState{size: minResponseSize, seen: now, advertSince: now, rescueTC: true}
+		if mtuMode == "fixed" {
+			st.size, st.trusted = maxUDPPayload, maxUDPPayload
+		}
+		paths[id] = st
+	}
+	return st
+}
+
+// trackSession lets the adaptive controller resize a new KCP session.
+func trackSession(conn *kcp.UDPSession) {
+	if mtuMode != "adaptive" {
+		return
+	}
+	id, ok := conn.RemoteAddr().(turbotunnel.ClientID)
+	if !ok {
+		return
+	}
+	if st := lookupPath(id, true); st != nil {
+		st.mu.Lock()
+		st.conn = conn
+		conn.SetMtu(mtuFor(st.size))
+		st.mu.Unlock()
+	}
+}
+
+// advertFloor is the smallest size any recent query allowed.
+func (st *pathState) advertFloor(now time.Time, advert int) int {
+	if now.Sub(st.advertSince) >= advertBucket {
+		st.advertPrev, st.advertCur, st.advertSince = st.advertCur, 0, now
+	}
+	if st.advertCur == 0 || advert < st.advertCur {
+		st.advertCur = advert
+	}
+	floor := st.advertCur
+	if st.advertPrev != 0 && st.advertPrev < floor {
+		floor = st.advertPrev
+	}
+	return floor
+}
+
+// probeTimeout is how long a probe may hold its segment in padded responses.
+// It bounds what a failed probe costs: the segment is late by at most this.
+func (st *pathState) probeTimeout() time.Duration {
+	timeout := probeTimeoutMin
+	if st.conn != nil {
+		if rtt := 4 * time.Duration(st.conn.GetSRTT()) * time.Millisecond; rtt > timeout {
+			timeout = rtt
+		}
+	}
+	if timeout > probeTimeoutMax {
+		timeout = probeTimeoutMax
+	}
+	return timeout
+}
+
+// probeFailed falls back at once: the segment's next retransmission goes out
+// unpadded, and the failed size is not tried again until the backoff expires.
+func (st *pathState) probeFailed(id turbotunnel.ClientID, now time.Time) {
+	size := st.probeSize
+	st.probeSize = 0
+	st.nextProbe = now.Add(probeRetry)
+	if st.failBackoff == 0 {
+		st.failBackoff = failBackoffMin
+	} else if st.failSize == size && st.failBackoff < failBackoffMax {
+		st.failBackoff *= 2
+	}
+	st.failSize, st.failUntil = size, now.Add(st.failBackoff)
+	log.Printf("client %x: %d-byte probe failed, staying at %d", id[:4], size, st.size)
+}
+
+// nextProbeSize picks the next size worth proving, or 0.
+func (st *pathState) nextProbeSize(now time.Time, floor int) int {
+	lo := st.verified
+	if lo < minResponseSize {
+		lo = minResponseSize
+	}
+	hi := floor
+	if hi > maxUDPPayload {
+		hi = maxUDPPayload
+	}
+	if st.failSize != 0 && now.Before(st.failUntil) && hi >= st.failSize {
+		if st.failSize-lo < probeStep {
+			return 0
+		}
+		return lo + (st.failSize-lo)/2
+	}
+	if hi-lo < probeStep {
+		return 0
+	}
+	return hi
+}
+
+// responsePlan carries one response's sizing decisions through sendLoop.
+type responsePlan struct {
+	id       turbotunnel.ClientID
+	st       *pathState
+	advert   int
+	limit    int // response size that data is packed up to
+	room     int
+	resp     *dns.Message
+	probe    int // a probe of this size may start in this response
+	pad      int // response size to pad to
+	oversize bool
+	tc       bool
+}
+
+func planResponse(id turbotunnel.ClientID, advert int) *responsePlan {
+	plan := &responsePlan{id: id, advert: advert, limit: advert}
+	if mtuMode == "stable" {
+		return plan
+	}
+	if advert > maxUDPPayload {
+		// A TCP query says nothing about the UDP path, and what it
+		// delivers proves nothing either.
+		if st := lookupPath(id, false); st != nil {
+			st.mu.Lock()
+			st.probeSize = 0
+			st.mu.Unlock()
+		}
+		return plan
+	}
+	st := lookupPath(id, true)
+	if st == nil {
+		plan.limit = minResponseSize
+		return plan
+	}
+	plan.st = st
+	now := time.Now()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.seen = now
+	if mtuMode != "adaptive" {
+		return plan
+	}
+	floor := st.advertFloor(now, advert)
+
+	if advert < st.verified {
+		// Responses shrank. Segments that are already cut are rescued;
+		// nothing larger is trusted again until a new probe proves it.
+		log.Printf("client %x: responses shrank from %d to %d", id[:4], st.verified, advert)
+		st.verified = advert
+	}
+	if st.probeSize != 0 && now.Sub(st.probeSent) > st.probeTimeout() {
+		st.probeFailed(id, now)
+	}
+
+	plan.limit = st.verified
+	if plan.limit < minResponseSize {
+		plan.limit = minResponseSize
+	}
+	if plan.limit > advert {
+		plan.limit = advert
+	}
+	if st.probeSize == 0 && !now.Before(st.nextProbe) {
+		if size := st.nextProbeSize(now, floor); size > plan.limit && size <= advert {
+			plan.probe = size
+		}
+	}
+	return plan
+}
+
+func (plan *responsePlan) start(resp *dns.Message, room int) {
+	plan.resp, plan.room = resp, room
+}
+
+// deferOversize reports whether a packet that does not fit this response
+// should wait for the resolver's TCP retry instead of being sent now.
+func (plan *responsePlan) deferOversize(p []byte) bool {
+	st := plan.st
+	if st == nil || plan.room >= 2+len(p) {
+		return false
+	}
+	now := time.Now()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	// Switch method whenever the current one has stopped delivering.
+	if now.Sub(st.rescueUsed) > rescueTimeout {
+		// The first oversized packet in a while: give this method a full
+		// timeout before judging it.
+		st.rescueAt = now
+	}
+	st.rescueUsed = now
+	if now.Sub(st.progressAt) > rescueTimeout && now.Sub(st.rescueAt) > rescueTimeout {
+		st.rescueTC, st.rescueAt = !st.rescueTC, now
+		how := "oversized responses"
+		if st.rescueTC {
+			how = "TCP retries"
+		}
+		log.Printf("client %x: no progress, rescuing large packets with %s", plan.id[:4], how)
+	}
+	plan.tc = st.rescueTC
+	return plan.tc
+}
+
+// packet notes one KCP packet that is about to be added to the response.
+func (plan *responsePlan) packet(p []byte) {
+	if plan.room < 2+len(p) {
+		plan.oversize = true
+	}
+	plan.room -= 2 + len(p)
+	st := plan.st
+	if st == nil || mtuMode != "adaptive" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for len(p) >= kcpHeaderLen {
+		n := int(binary.LittleEndian.Uint32(p[20:]))
+		if n < 0 || n > len(p)-kcpHeaderLen {
+			break
+		}
+		if p[4] == kcpCmdPush {
+			sn := binary.LittleEndian.Uint32(p[12:])
+			first := int32(sn-st.maxSN) >= 0
+			if first {
+				st.maxSN = sn + 1
+			}
+			switch {
+			case st.probeSize == 0 && plan.probe != 0 && first:
+				// Only a segment that has never been sent can prove
+				// anything: no other copy of it is on its way.
+				st.probeSize, st.probeSN = plan.probe, sn
+				st.probeSent, st.probeShort = time.Now(), 0
+				plan.pad = plan.probe
+			case st.probeSize != 0 && sn == st.probeSN && st.probeSize <= plan.advert:
+				plan.pad = st.probeSize
+			case st.probeSize != 0 && sn == st.probeSN:
+				// This query cannot carry the probe; let the
+				// segment through and try again later.
+				st.probeSize = 0
+			}
+		}
+		p = p[kcpHeaderLen+n:]
+	}
+}
+
+// finish pads a response that carries a probe's segment to the size under
+// test, with a packet for a conversation the client does not have.
+func (plan *responsePlan) finish(payload *bytes.Buffer) {
+	if plan.pad == 0 {
+		return
+	}
+	n := adaptivePayloadLimit(plan.resp, plan.pad) - payload.Len() - 2
+	if n >= 0 {
+		filler := make([]byte, n)
+		for i := 0; i < 4 && i < n; i++ {
+			filler[i] = 0xff
+		}
+		binary.Write(payload, binary.BigEndian, uint16(n))
+		payload.Write(filler)
+		return
+	}
+	st := plan.st
+	st.mu.Lock()
+	if short := -n; st.probeSize == plan.pad && short > st.probeShort {
+		st.probeShort = short
+	}
+	st.mu.Unlock()
+}
+
+// truncLimit decides how large this response may be on the wire. Truncating
+// a packet never delivers it, so a packet cut for an earlier, larger response
+// goes out whole at a size the path has already carried.
+func (plan *responsePlan) truncLimit(limit, size int) int {
+	if !plan.oversize || plan.st == nil || size > maxUDPPayload {
+		return limit
+	}
+	plan.st.mu.Lock()
+	defer plan.st.mu.Unlock()
+	if size <= plan.st.trusted {
+		return size
+	}
+	return limit
+}
+
+// observeIncoming watches the client's KCP packets for progress and for
+// the acknowledgement of a probe's segment.
+func observeIncoming(id turbotunnel.ClientID, p []byte) {
+	if mtuMode == "stable" || len(p) < kcpHeaderLen {
+		return
+	}
+	st := lookupPath(id, false)
+	if st == nil {
+		return
+	}
+	now := time.Now()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.seen = now
+	for len(p) >= kcpHeaderLen {
+		n := int(binary.LittleEndian.Uint32(p[20:]))
+		if n < 0 || n > len(p)-kcpHeaderLen {
+			break
+		}
+		if una := binary.LittleEndian.Uint32(p[16:]); int32(una-st.una) > 0 {
+			st.una, st.progressAt = una, now
+		}
+		p = p[kcpHeaderLen+n:]
+	}
+	if st.probeSize == 0 || int32(st.una-st.probeSN) <= 0 {
+		return
+	}
+	size := st.probeSize - st.probeShort
+	st.probeSize = 0
+	if size <= st.verified {
+		return
+	}
+	st.verified = size
+	if size > st.trusted {
+		st.trusted = size
+	}
+	if st.failSize != 0 && size >= st.failSize {
+		st.failSize, st.failBackoff = 0, 0
+	}
+	if size > st.size {
+		log.Printf("client %x: response size %d -> %d, MTU %d (probe answered)", id[:4], st.size, size, mtuFor(size))
+		st.size = size
+		if st.conn != nil {
+			st.conn.SetMtu(mtuFor(size))
+		}
+	}
+}
+
+// tcpPeer is the return address of a query that arrived over TCP.
+type tcpPeer struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+func (p *tcpPeer) Network() string { return "tcp" }
+func (p *tcpPeer) String() string  { return p.conn.RemoteAddr().String() }
+
+type dnsPacket struct {
+	buf  []byte
+	addr net.Addr
+	err  error
+}
+
+// dnsMux adds DNS-over-TCP to the UDP listener, so a resolver that was told
+// to retry over TCP gets the packet that did not fit its UDP response.
+type dnsMux struct {
+	net.PacketConn
+	in chan dnsPacket
+}
+
+// withTCPFallback listens for DNS over TCP on the UDP listener's port. The
+// modes that never send more than 512 bytes per segment do not need it.
+func withTCPFallback(udp net.PacketConn) net.PacketConn {
+	if mtuMode == "stable" {
+		return udp
+	}
+	local, ok := udp.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return udp
+	}
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: local.IP, Port: local.Port, Zone: local.Zone})
+	if err != nil {
+		log.Printf("no TCP fallback: %v", err)
+		return udp
+	}
+	mux := &dnsMux{PacketConn: udp, in: make(chan dnsPacket, 1024)}
+	go func() {
+		for {
+			buf := make([]byte, 4096)
+			n, addr, err := udp.ReadFrom(buf)
+			mux.in <- dnsPacket{buf[:n], addr, err}
+			if err != nil {
+				ln.Close()
+				return
+			}
+		}
+	}()
+	go func() {
+		slots := make(chan struct{}, tcpMaxConns)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case slots <- struct{}{}:
+				go func() {
+					defer func() { <-slots }()
+					mux.serveTCP(conn)
+				}()
+			default:
+				conn.Close()
+			}
+		}
+	}()
+	return mux
+}
+
+func (mux *dnsMux) serveTCP(conn net.Conn) {
+	defer conn.Close()
+	peer := &tcpPeer{conn: conn}
+	for {
+		conn.SetReadDeadline(time.Now().Add(tcpIdle))
+		var length uint16
+		if binary.Read(conn, binary.BigEndian, &length) != nil {
+			return
+		}
+		buf := make([]byte, length)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			return
+		}
+		if _, err := dns.MessageFromWireFormat(buf); err != nil {
+			return
+		}
+		select {
+		case mux.in <- dnsPacket{buf, peer, nil}:
+		default:
+		}
+	}
+}
+
+func (mux *dnsMux) ReadFrom(p []byte) (int, net.Addr, error) {
+	pkt := <-mux.in
+	return copy(p, pkt.buf), pkt.addr, pkt.err
+}
+
+func (mux *dnsMux) WriteTo(p []byte, addr net.Addr) (int, error) {
+	peer, ok := addr.(*tcpPeer)
+	if !ok {
+		return mux.PacketConn.WriteTo(p, addr)
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	peer.conn.SetWriteDeadline(time.Now().Add(tcpIdle))
+	// A failed TCP write only loses this response; KCP sends the data again.
+	peer.conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(p))), p...))
+	return len(p), nil
+}
+
+// transportLimit is the response size a query's transport allows.
+func transportLimit(addr net.Addr, limit int) int {
+	if _, ok := addr.(*tcpPeer); ok {
+		return tcpResponseSize
+	}
+	return limit
+}
