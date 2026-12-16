@@ -110,6 +110,38 @@ if __name__ == '__main__':
                             continue  # Keep the key intact for terminal soft wrap / copy.
                         self.assertLessEqual(len(line), width, line)
 
+    def test_busy_ssh_delete_requires_explicit_retry(self):
+        db = self.base / "db" / "ssh.json"
+        db.parent.mkdir()
+        calls = self.base / "calls"
+        userdel = self.bin / "userdel"
+        userdel.write_text("""#!/bin/bash
+first=0
+[[ -e $RAGNAR_DIR/calls ]] || first=1
+echo "$*" >> "$RAGNAR_DIR/calls"
+if (( first )); then
+    echo 'userdel: user sample is currently used by process 4242' >&2
+    exit 8
+fi
+""")
+        userdel.chmod(0o755)
+        systemctl = self.bin / "systemctl"
+        systemctl.write_text("#!/bin/bash\nexit 0\n")
+        systemctl.chmod(0o755)
+        for reply, attempts in (("", 1), ("y", 2)):
+            with self.subTest(reply=reply):
+                calls.unlink(missing_ok=True)
+                db.write_text(json.dumps({"users": {"sample": {}}}))
+                output = self.render("ssh", 40, keys=f"4\nsample\ny\n{reply}\n\n0\n",
+                                     RAGNAR_CORE=str(ROOT / "core/ragnar.py"))
+                text = " ".join(output.split())
+                self.assertIn("log out", text)
+                self.assertIn("process 4242", text)
+                self.assertNotIn('"ok": false', text)
+                self.assertEqual(calls.read_text().splitlines(), ["-r -- sample"] * attempts)
+                self.assertEqual("sample" in json.loads(db.read_text())["users"], attempts == 1)
+                self.assertEqual("SSH user 'sample' deleted." in text, attempts == 2)
+
     def test_slowdns_diagnostics_and_blank_edits_do_not_run_setup(self):
         (self.core / "slowdns-setup.sh").write_text('echo "SETUP CALLED"\n')
         (self.base / "settings.json").write_text("{}")

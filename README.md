@@ -113,6 +113,9 @@ SSH-WS proxy 10005, Xray 10001–10004, AnyTLS 10006 (plus 8446 fallback).
 
 ### SSH & SSL users
 - Create / list / **edit** / delete / renew users (real Linux accounts)
+- If Linux reports a busy account, ask the user to log out and wait
+  for their processes to finish. The menu lets you retry or press Enter
+  to keep the account. Neither option forces deletion or ends sessions.
 - **Per-user GB quota** (iptables owner-match counters, checked every minute)
 - **Per-user IP limit** (extra source IPs get their sessions kicked)
 - Expiry in days, enable/disable, password change

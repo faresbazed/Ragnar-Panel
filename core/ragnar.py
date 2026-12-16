@@ -314,6 +314,10 @@ class SSHDeletionError(RuntimeError):
     pass
 
 
+class SSHUserBusyError(SSHDeletionError):
+    pass
+
+
 @account_transaction
 def ssh_del(username):
     """Remove the Linux account and return a warning if host cleanup failed."""
@@ -333,6 +337,11 @@ def ssh_del(username):
         warning = f"userdel exited with status {result.returncode}"
         if detail:
             warning += f": {detail}"
+        if result.returncode == 8:
+            raise SSHUserBusyError(
+                f"SSH user '{username}' is still in use. The account was not deleted. "
+                f"Ask the user to log out and wait for their processes to finish, then retry. "
+                f"({warning})")
         # userdel can remove the account even when it cannot remove the home directory.
         try:
             pwd.getpwnam(username)
@@ -1490,6 +1499,9 @@ def main(argv):
             print(f"unknown command: {cmd}", file=sys.stderr)
             return 2
     except (ValueError, IndexError, SSHDeletionError) as exc:
+        if cmd == "ssh-del" and "--menu" in args[1:]:
+            print(str(exc))
+            return 8 if isinstance(exc, SSHUserBusyError) else 1
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1
     return 0
