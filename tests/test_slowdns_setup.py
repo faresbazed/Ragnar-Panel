@@ -20,7 +20,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.1\n", target="",
+                  existing=False, fail_insert=False, marker="turbo-v4.2\n", target="",
                   reapply=None, fail_once="", rotate=False, existing_socks_unit=None):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
@@ -351,9 +351,6 @@ func main() {
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
             "conn.SetMtu(sessionMTU)",
-            "registerClientSession(conn.RemoteAddr(), conn)",
-            "unregisterClientSession(conn.RemoteAddr(), conn)",
-            "_ = activeSess.Close()",
             "func adaptivePayloadLimit(",
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
             "setClientMaxUDP(clientID, respMaxUDP)",
@@ -386,6 +383,15 @@ func main() {
         self.assertIn("recvLoop(domain, dnsConn, ttConn, chs, fallbackMgr)", patched_mygod)
         self.assertIn("chs := make([]chan *record, 16)", patched_mygod)
         self.assertNotIn("defer done()", patched_mygod)
+
+        for source in (patched_bam, patched_mygod):
+            # Only the original deferred cleanup may close the session.
+            self.assertEqual(source.count(".Close()"), 1)
+            self.assertIn('log.Printf("end session %08x", conn.GetConv())\n\t\t\t\tconn.Close()', source)
+            self.assertNotIn("clientSessions", source)
+            self.assertIn("if size < cur {\n\t\t\tclientMaxUDP[id] = size", source)
+            self.assertIn("getClientMaxUDP(conn.RemoteAddr())", source)
+            self.assertIn("truncLimit := rec.MaxUDP", source)
 
         with self.assertRaises(ValueError):
             patch.patch_consts("package turbotunnel\n")
@@ -431,7 +437,7 @@ exit 1
             ).replace(
                 'mktemp -d -p /var/tmp', f'mktemp -d -p "{tmp}"'
             ))
-            for version, force in (("outdated", "0"), ("turbo-v4.1", "1")):
+            for version, force in (("turbo-v4.1", "0"), (load_patch_module().TURBO_VERSION, "1")):
                 with self.subTest(version=version, force=force):
                     marker.write_text(version)
                     env = {"RAGNAR_DIR": str(base), "RAGNAR_SLOWDNS_REBUILD": force,

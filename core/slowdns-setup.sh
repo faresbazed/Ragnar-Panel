@@ -37,7 +37,7 @@ SD_DIR="$BASE/slowdns"
 THEIR_DIR="/etc/vps-panel/slowdns"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
-TURBO_VERSION="turbo-v4.1"
+TURBO_VERSION="turbo-v4.2"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 UNIT=/etc/systemd/system/slowdns.service
 mkdir -p "$SD_DIR" "$THEIR_DIR" || exit 1

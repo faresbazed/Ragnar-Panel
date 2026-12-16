@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4.1"
+TURBO_VERSION = "turbo-v4.2"
 
 
 def _sub_once(text, pattern, repl, label, flags=0):
@@ -123,22 +123,9 @@ def patch_main(text):
             "\t\t}\n"
             "\t\tif rc := conn.SetMtu(sessionMTU); !rc {\n"
             "\t\t\tpanic(rc)\n"
-            "\t\t}\n"
-            "\t\tregisterClientSession(conn.RemoteAddr(), conn)"
+            "\t\t}"
         ),
         "per-client adaptive KCP MTU",
-    )
-    text = _sub_once(
-        text,
-        r"\t\t\tdefer func\(\) \{\n\t\t\t\tlog\.Printf\(\"end session %08x\", conn\.GetConv\(\)\)\n\t\t\t\tconn\.Close\(\)\n\t\t\t\}\(\)",
-        (
-            "\t\t\tdefer func() {\n"
-            "\t\t\t\tunregisterClientSession(conn.RemoteAddr(), conn)\n"
-            "\t\t\t\tlog.Printf(\"end session %08x\", conn.GetConv())\n"
-            "\t\t\t\tconn.Close()\n"
-            "\t\t\t}()"
-        ),
-        "unregister client session on close",
     )
 
     # 3. Adaptive EDNS packing: never FORMERR smaller resolvers, track per-client
@@ -156,40 +143,16 @@ def patch_main(text):
             "var (\n"
             "\tclientMaxUDPMu sync.RWMutex\n"
             "\tclientMaxUDP   = make(map[turbotunnel.ClientID]int)\n"
-            "\tclientSessions = make(map[turbotunnel.ClientID]*kcp.UDPSession)\n"
             ")\n\n"
-            "func registerClientSession(addr net.Addr, sess *kcp.UDPSession) {\n"
-            "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
-            "\t\tclientMaxUDPMu.Lock()\n"
-            "\t\tif len(clientSessions) >= 1024 {\n"
-            "\t\t\tfor k := range clientSessions {\n"
-            "\t\t\t\tdelete(clientSessions, k)\n"
-            "\t\t\t\tbreak\n"
-            "\t\t\t}\n"
-            "\t\t}\n"
-            "\t\tclientSessions[id] = sess\n"
-            "\t\tclientMaxUDPMu.Unlock()\n"
-            "\t}\n"
-            "}\n\n"
-            "func unregisterClientSession(addr net.Addr, sess *kcp.UDPSession) {\n"
-            "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
-            "\t\tclientMaxUDPMu.Lock()\n"
-            "\t\tif clientSessions[id] == sess {\n"
-            "\t\t\tdelete(clientSessions, id)\n"
-            "\t\t}\n"
-            "\t\tclientMaxUDPMu.Unlock()\n"
-            "\t}\n"
-            "}\n\n"
+            "// Remember smaller limits for future sessions without closing live streams.\n"
             "func setClientMaxUDP(id turbotunnel.ClientID, size int) {\n"
             "\tif size <= 0 {\n"
             "\t\treturn\n"
             "\t}\n"
-            "\tvar activeSess *kcp.UDPSession\n"
             "\tclientMaxUDPMu.Lock()\n"
             "\tif cur, ok := clientMaxUDP[id]; ok {\n"
             "\t\tif size < cur {\n"
             "\t\t\tclientMaxUDP[id] = size\n"
-            "\t\t\tactiveSess = clientSessions[id]\n"
             "\t\t}\n"
             "\t} else {\n"
             "\t\tif len(clientMaxUDP) >= 1024 {\n"
@@ -201,9 +164,6 @@ def patch_main(text):
             "\t\tclientMaxUDP[id] = size\n"
             "\t}\n"
             "\tclientMaxUDPMu.Unlock()\n"
-            "\tif activeSess != nil {\n"
-            "\t\t_ = activeSess.Close()\n"
-            "\t}\n"
             "}\n\n"
             "func getClientMaxUDP(addr net.Addr) int {\n"
             "\tif id, ok := addr.(turbotunnel.ClientID); ok {\n"
