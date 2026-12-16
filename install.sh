@@ -85,7 +85,6 @@ rm -rf "$BASE/core/__pycache__" "$BASE/web/__pycache__"
 for file in "${code_files[@]}"; do
     install -m 755 "$SRC/$file" "$BASE/$file" || die "Cannot install $file"
 done
-rm -f "$BASE/core/slowdns-socks.py" "$BASE/slowdns/.socks-applied"
 ragnar_backup_file /usr/local/bin/menu || die "Cannot preserve existing menu command"
 ragnar_backup_file /usr/local/bin/ragnar || die "Cannot preserve existing ragnar command"
 for cmd in /usr/local/bin/menu /usr/local/bin/ragnar; do
@@ -621,7 +620,9 @@ fi
 # an upgrade.
 # ---------------------------------------------------------------------
 ragnar_backup_file /etc/systemd/system/slowdns.service || die "Cannot preserve existing SlowDNS service"
-if ! RAGNAR_DIR="$BASE" bash "$BASE/core/slowdns-setup.sh" "${NS:-}" "" ""; then
+if RAGNAR_DIR="$BASE" bash "$BASE/core/slowdns-setup.sh" "${NS:-}" "" ""; then
+    rm -f "$BASE/core/slowdns-socks.py" "$BASE/slowdns/.socks-applied"
+else
     if [ "$IS_UPDATE" = 1 ] && { [ -n "$NS" ] || [ -s "$BASE/slowdns/server.key" ] || [ -s "$LEGACY_SLOWDNS/server.key" ]; }; then
         die "Cannot update existing SlowDNS installation"
     fi

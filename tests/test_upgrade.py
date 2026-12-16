@@ -226,6 +226,19 @@ esac''')
         self.assertIn("stop ragnar-slowdns-socks", actions)
         self.assertIn("disable ragnar-slowdns-socks", actions)
 
+    def test_failed_slowdns_upgrade_keeps_live_socks_backend(self):
+        linked = self.host / "operator-slowdns.service"
+        self.write(linked, "[Service]\nExecStart=/usr/local/bin/dnstt-server ns.example.test 127.0.0.1:1080\n")
+        unit = self.host / "etc/systemd/system/slowdns.service"
+        unit.symlink_to(linked)
+        socks_script = self.base / "core/slowdns-socks.py"
+        socks_unit = self.host / "etc/systemd/system/ragnar-slowdns-socks.service"
+        self.write(socks_script, "# live socks backend\n", 0o755)
+        self.write(socks_unit, "[Service]\nExecStart=/usr/bin/python3 /etc/ragnar/core/slowdns-socks.py\n")
+        self.update(ok=False)
+        self.assertTrue(socks_script.exists())
+        self.assertTrue(socks_unit.exists())
+
     def test_upgrade_preserves_identical_linked_slowdns_unit(self):
         self.update()
         unit = self.host / "etc/systemd/system/slowdns.service"
