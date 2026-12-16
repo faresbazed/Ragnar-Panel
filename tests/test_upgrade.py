@@ -195,6 +195,15 @@ esac''')
         self.update()
         self.assertEqual(os.readlink(unit), "/dev/null")
 
+    def test_upgrade_preserves_identical_linked_slowdns_unit(self):
+        self.update()
+        unit = self.host / "etc/systemd/system/slowdns.service"
+        linked = self.host / "operator.service"
+        unit.rename(linked)
+        unit.symlink_to(linked)
+        self.update("--force")
+        self.assertEqual(os.readlink(unit), str(linked))
+
     def test_failed_install_stays_retryable(self):
         run = self.update(ok=False, FAIL_HAPROXY="1")
         self.assertIn("[FAIL] Installer failed", run.stderr)

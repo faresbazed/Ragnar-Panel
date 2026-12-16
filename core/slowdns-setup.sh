@@ -88,8 +88,8 @@ IFS=$'\x1f' read -r NS MTU RESOLVER TARGET <<< "$profile"
 if [ -n "$NS" ]; then
     for unit in "$UNIT" "$SOCKS_UNIT"; do
         if [ "$unit" = "$SOCKS_UNIT" ] && [ "$TARGET" != 1080 ]; then continue; fi
-        if [[ -L "$unit" || ( -e "$unit" && ! -s "$unit" ) ]]; then
-            say "ERROR: refusing to replace masked or linked unit $unit"
+        if [[ "$unit" -ef /dev/null || ( -e "$unit" && ! -s "$unit" ) ]]; then
+            say "ERROR: refusing to replace masked unit $unit"
             exit 1
         fi
     done
@@ -375,6 +375,9 @@ write_unit() {
     fi
     if cmp -s "$tmp" "$unit"; then
         rm -f "$tmp"
+    elif [ -L "$unit" ]; then
+        say "ERROR: linked unit differs from generated configuration: $unit"
+        rm -f "$tmp"; return 1
     elif ! { chmod 644 "$tmp" && rm -f "$stamp" && mv -fT "$tmp" "$unit"; }; then
         rm -f "$tmp"; return 1
     fi
