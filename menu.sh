@@ -822,14 +822,12 @@ PY
         slowdns_build "$SD"
         kv "Public key" "${pub:-Not generated}"
         section "PACKET PATH"
-        local backend_lbl="SSH"
-        [[ "$target" == "1080" ]] && backend_lbl="SOCKS5"
-        facts "Ingress" "UDP :53" "DNSTT" "127.0.0.1:5300" "$backend_lbl" "127.0.0.1:$target"
+        facts "Ingress" "UDP :53" "DNSTT" "127.0.0.1:5300" "SSH" "127.0.0.1:$target"
         paragraph "Changing the server settings or restarting disconnects active clients." "$DIM"
         section "CONFIGURATION"
         opt 1 "Set nameserver & start" "Optional Cloudflare DNS records"
         opt 2 "Run diagnostics" "Check UDP listener and NS delegation"
-        opt 3 "Change backend" "SSH :22, Dropbear :109, or SOCKS5 :1080"
+        opt 3 "Change SSH backend" "OpenSSH :22 or Dropbear :109"
         opt 4 "Set resolver" "Save the client resolver"
         opt 5 "Set MTU" "Enter keeps the current value"
         opt 6 "Replace server keys" "Generate a new key pair" warn
@@ -862,15 +860,13 @@ except Exception:
 " || echo "   could not check"
                fi
                pause ;;
-            3) page_header "SlowDNS backend"; section "BACKENDS"
+            3) page_header "SlowDNS SSH backend"; section "BACKENDS"
                opt 1 "OpenSSH :22" "Standard SSH tunnel"
                opt 2 "Dropbear :109" "Lighter SSH handshake"
-               opt 3 "Direct SOCKS5 :1080" "For SOCKS5 clients"
-               read -rp "Choice [1-3]: " b
+               read -rp "Choice [1-2]: " b
                case "$b" in
                    1) t=22 ;;
                    2) t=109 ;;
-                   3) t=1080 ;;
                    *) invalid_choice; continue ;;
                esac
                RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" "" "" "" "" "$t"
@@ -887,16 +883,14 @@ except Exception:
             7) RAGNAR_SLOWDNS_REBUILD=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" ||
                    echo "SlowDNS rebuild or setup failed"
                pause ;;
-            8) if [[ "$target" == "1080" ]] && ! systemctl restart ragnar-slowdns-socks; then
-                   echo "SOCKS5 backend restart failed"
-               elif systemctl restart slowdns; then
+            8) if systemctl restart slowdns; then
                    echo restarted
                else
                    echo "SlowDNS restart failed"
                fi
                pause ;;
-            9) systemctl stop slowdns ragnar-slowdns-socks 2>/dev/null || true
-               systemctl disable slowdns ragnar-slowdns-socks 2>/dev/null || true
+            9) systemctl stop slowdns 2>/dev/null || true
+               systemctl disable slowdns 2>/dev/null || true
                echo stopped; pause ;;
             0) return ;;
             *) invalid_choice ;;

@@ -1335,7 +1335,7 @@ def page_services(csrf, flash=""):
     ns_val = sd_file("nameserver", st.get("ns") or "-")
     pub_val = sd_file("server.pub", st.get("slowdns_pubkey") or "-")
     target_port = sd_file("target_port", str(st.get("slowdns_target") or "22"))
-    backend_names = {"22": "OpenSSH", "109": "Dropbear", "1080": "Direct SOCKS5"}
+    backend_names = {"22": "OpenSSH", "109": "Dropbear"}
     backend_desc = f"127.0.0.1:{target_port}"
     if target_port in backend_names:
         backend_desc += f" ({backend_names[target_port]})"

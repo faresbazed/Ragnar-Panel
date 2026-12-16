@@ -74,7 +74,7 @@ check_actions 'partial outage starts only inactive enabled units' \
 check_actions 'no jobs when all enabled units are active' "$ENABLED_UNITS" ''
 [[ $(wc -l < "$QUERY_LOG") == 1 ]]
 
-export ENABLED_UNITS="$ENABLED_UNITS badvpn-udpgw slowdns ragnar-slowdns-socks"
+export ENABLED_UNITS="$ENABLED_UNITS badvpn-udpgw slowdns"
 GATEWAY_STATE=failed SLOWDNS_STATE=failed REJECT_JOB=badvpn-udpgw \
     check_actions 'rejected gateway job does not block SlowDNS recovery' "$ENABLED_UNITS" \
     $'start badvpn-udpgw\nstart slowdns\n'
@@ -88,7 +88,7 @@ GATEWAY_STATE=failed OMIT_FROM_BATCH=xray \
     check_actions 'short batch cannot shift the gateway failure to another unit' \
     "$ENABLED_UNITS" $'start badvpn-udpgw\n'
 check_actions 'all inactive (nonzero batch status)' '' \
-    $'start haproxy\nstart xray\nstart sing-box\nstart zivpn\nstart badvpn-udpgw\nstart slowdns\nstart ragnar-slowdns-socks\nstart ragnar-web\n'
+    $'start haproxy\nstart xray\nstart sing-box\nstart zivpn\nstart badvpn-udpgw\nstart slowdns\nstart ragnar-web\n'
 NO_LISTENER=1 check_actions 'lost HAProxy listener' "$ENABLED_UNITS" $'restart haproxy\n'
 NO_LISTENER=1 HAPROXY_STATE=activating check_actions 'HAProxy still starting' "$ENABLED_UNITS" ''
 NO_LISTENER=1 HAPROXY_STATE=failed check_actions 'single HAProxy recovery' "$ENABLED_UNITS" $'start haproxy\n'

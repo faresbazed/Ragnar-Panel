@@ -84,6 +84,8 @@ def save_settings(command, args):
                     value = path.read_text().strip()
                     if value:
                         new[key] = int(value) if key in ("slowdns_mtu", "slowdns_target") else value
+            if new.get("slowdns_target") == 1080:
+                new["slowdns_target"] = 22
         elif command in ("slowdns-profile", "slowdns-settings", "slowdns-key"):
             if command == "slowdns-key":
                 new["slowdns_pubkey"] = Path(args[0]).read_text().strip()
@@ -92,6 +94,8 @@ def save_settings(command, args):
             for (key, _), value in zip(SLOWDNS, args):
                 if value:
                     new[key] = int(value) if key in ("slowdns_mtu", "slowdns_target") else value
+            if new.get("slowdns_target") == 1080:
+                new["slowdns_target"] = 22
             # Preview proposed settings without committing a rejected change.
             defaults = ("", 1232, "1.1.1.1", 22)
             fields = [str(default if new.get(key) in (None, "") else new[key])

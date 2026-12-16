@@ -12,8 +12,6 @@
 #     KCP SetNoDelay(1, 10, 2, 1) + SetWindowSize(2048, 2048) +
 #     SetACKNoDelay(true) + SetWriteDelay(false), 16 MB UDP socket buffers,
 #     16 sharded sendLoop workers (4096 query queue), fast-path sendLoop
-#   * optional direct local SOCKS5 backend (127.0.0.1:1080 via
-#     ragnar-slowdns-socks.service) to avoid double SSH encryption
 #   * their sysctl UDP buffer step, their NAT cleanup/assert block
 #     (IPv4 + IPv6), their Cloudflare API auto-provisioning,
 #     their systemd unit shape (-mtu, NAT ExecStartPre)
@@ -41,9 +39,7 @@ BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
 TURBO_VERSION="turbo-v4.1"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
-SOCKS_UNIT=/etc/systemd/system/ragnar-slowdns-socks.service
 UNIT=/etc/systemd/system/slowdns.service
-SOCKS_SCRIPT="$BASE/core/slowdns-socks.py"
 mkdir -p "$SD_DIR" "$THEIR_DIR" || exit 1
 exec 8>"$SD_DIR/.setup.lock" || exit 1
 flock -n 8 || { echo "[slowdns-setup] setup already in progress" >&2; exit 1; }
@@ -57,9 +53,6 @@ if [ -r "$BASE/core/install-state.sh" ]; then
     ragnar_backup_file "$BIN" || { echo "[slowdns-setup] cannot preserve existing dnstt-server" >&2; exit 1; }
     ragnar_backup_file "$UNIT" || {
         echo "[slowdns-setup] cannot preserve existing SlowDNS service" >&2; exit 1;
-    }
-    ragnar_backup_file "$SOCKS_UNIT" || {
-        echo "[slowdns-setup] cannot preserve existing SlowDNS SOCKS5 service" >&2; exit 1;
     }
     for file in server.key server.pub .turbo_kcp_patched nameserver mtu dns_resolver target_port; do
         ragnar_backup_file "$THEIR_DIR/$file" || {
@@ -86,13 +79,10 @@ IFS=$'\x1f' read -r NS MTU RESOLVER TARGET <<< "$profile"
 
 # Replacing a symlink to /dev/null or an empty unit would unmask it.
 if [ -n "$NS" ]; then
-    for unit in "$UNIT" "$SOCKS_UNIT"; do
-        if [ "$unit" = "$SOCKS_UNIT" ] && [ "$TARGET" != 1080 ]; then continue; fi
-        if [[ "$unit" -ef /dev/null || ( -e "$unit" && ! -s "$unit" ) ]]; then
-            say "ERROR: refusing to replace masked unit $unit"
-            exit 1
-        fi
-    done
+    if [[ "$UNIT" -ef /dev/null || ( -e "$UNIT" && ! -s "$UNIT" ) ]]; then
+        say "ERROR: refusing to replace masked unit $UNIT"
+        exit 1
+    fi
 fi
 
 # ---------------------------------------------------------------------
@@ -403,38 +393,10 @@ apply_service() {
 }
 
 MAIN_STAMP="$SD_DIR/.slowdns-applied"
-SOCKS_STAMP="$SD_DIR/.socks-applied"
-SOCKS_AFTER=""
-SOCKS_WANTS=""
-if [ "$TARGET" = "1080" ]; then
-    [ -r "$SOCKS_SCRIPT" ] || SOCKS_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/slowdns-socks.py"
-    write_unit "$SOCKS_UNIT" "$SOCKS_STAMP" <<EOF || exit 1
-[Unit]
-Description=Ragnar SlowDNS Direct SOCKS5 Backend (127.0.0.1:1080)
-After=network.target
-
-[Service]
-Type=simple
-LimitNOFILE=65536
-Environment=RAGNAR_DIR=$BASE
-Environment=RAGNAR_SOCKS_HOST=127.0.0.1
-Environment=RAGNAR_SOCKS_PORT=1080
-ExecStart=/usr/bin/python3 $SOCKS_SCRIPT
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    SOCKS_AFTER=" ragnar-slowdns-socks.service"
-    SOCKS_WANTS="Wants=ragnar-slowdns-socks.service"
-fi
-
 write_unit "$UNIT" "$MAIN_STAMP" <<EOF || exit 1
 [Unit]
 Description=Ragnar Turbo SlowDNS (DNSTT) Server (UDP 53 -> 5300 -> 127.0.0.1:${TARGET}, MTU ${MTU})
-After=network.target ssh.service dropbear.service${SOCKS_AFTER}
-${SOCKS_WANTS}
+After=network.target ssh.service dropbear.service
 
 [Service]
 Type=simple
@@ -449,16 +411,21 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload || { say "ERROR: cannot reload systemd units"; exit 1; }
-if [ "$TARGET" = "1080" ]; then
-    apply_service ragnar-slowdns-socks "$SOCKS_STAMP" "$SOCKS_UNIT" "$SOCKS_SCRIPT" || {
-        say "ERROR: cannot activate the SlowDNS SOCKS5 backend"; exit 1;
-    }
-fi
 apply_service slowdns "$MAIN_STAMP" "$UNIT" "$BIN" "$SD_DIR/server.key" || {
     say "ERROR: cannot activate SlowDNS"; exit 1;
 }
-if [ "$TARGET" != "1080" ]; then
+SOCKS_UNIT=/etc/systemd/system/ragnar-slowdns-socks.service
+rm -f "$SD_DIR/.socks-applied" "$BASE/core/slowdns-socks.py"
+if { [ -n "${RAGNAR_STATE_DIR:-}" ] && [ -e "$RAGNAR_STATE_DIR/registered$SOCKS_UNIT" ]; } ||
+   { [ -f "$SOCKS_UNIT" ] && [ ! -L "$SOCKS_UNIT" ] && grep -Fq 'slowdns-socks.py' "$SOCKS_UNIT" 2>/dev/null; }; then
+    if command -v ragnar_backup_file >/dev/null 2>&1; then
+        ragnar_backup_file "$SOCKS_UNIT" || true
+    fi
     systemctl stop ragnar-slowdns-socks >/dev/null 2>&1 || true
     systemctl disable ragnar-slowdns-socks >/dev/null 2>&1 || true
+    if [ -f "$SOCKS_UNIT" ] && [ ! -L "$SOCKS_UNIT" ]; then
+        rm -f "$SOCKS_UNIT"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
 fi
 say "SlowDNS running: NS ${NS}, MTU ${MTU}, resolver ${RESOLVER}, target 127.0.0.1:${TARGET}"
