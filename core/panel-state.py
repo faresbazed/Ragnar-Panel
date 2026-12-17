@@ -13,7 +13,7 @@ SETTINGS = BASE / "settings.json"
 SLOWDNS = (("ns", "nameserver"), ("slowdns_mtu", "mtu"),
            ("slowdns_resolver", "dns_resolver"), ("slowdns_target", "target_port"),
            ("slowdns_mtu_mode", "mtu_mode"))
-SLOWDNS_MTU_MODES = ("stable", "adaptive", "fixed")
+SLOWDNS_MTU_MODES = ("stable", "adaptive", "fixed", "auto")
 
 
 def read_object(path):
@@ -99,13 +99,21 @@ def save_settings(command, args):
             if new.get("slowdns_target") == 1080:
                 new["slowdns_target"] = 22
             # Preview proposed settings without committing a rejected change.
-            defaults = ("", 1232, "1.1.1.1", 22, "stable")
-            if new.get("slowdns_mtu_mode", "stable") not in SLOWDNS_MTU_MODES:
-                raise ValueError("SlowDNS MTU mode must be stable, adaptive or fixed")
-            # An MTU saved by an older version stays valid in stable mode
-            # until it is changed; the other modes start at 512.
+            defaults = ("", 1232, "1.1.1.1", 22, "auto")
+            # A profile saved before there were modes, or with none chosen,
+            # moves to auto. That alone does not rewrite the file: an
+            # upgrade leaves settings as they were, and the mode is saved
+            # with the next change.
+            unset = new.get("slowdns_mtu_mode") in (None, "")
+            if unset:
+                new["slowdns_mtu_mode"] = "auto"
+            if new["slowdns_mtu_mode"] not in SLOWDNS_MTU_MODES:
+                raise ValueError("SlowDNS MTU mode must be stable, adaptive, fixed or auto")
+            # An MTU saved by an older version stays valid until it is
+            # changed in stable mode, which ignores it, and in auto, which
+            # never sizes a session below 512; the other modes start at 512.
             if ((new.get("slowdns_mtu") != old.get("slowdns_mtu")
-                 or new.get("slowdns_mtu_mode", "stable") != "stable")
+                 or new["slowdns_mtu_mode"] in ("adaptive", "fixed"))
                     and not 512 <= new.get("slowdns_mtu", 1232) <= 4096):
                 raise ValueError("SlowDNS MTU must be between 512 and 4096")
             fields = [str(default if new.get(key) in (None, "") else new[key])
@@ -115,6 +123,9 @@ def save_settings(command, args):
             if command == "slowdns-profile":
                 print("\x1f".join(fields))
                 return
+            if unset and all(new.get(k) == old.get(k)
+                             for k in (new.keys() | old.keys()) - {"slowdns_mtu_mode"}):
+                new = old
         else:
             raise ValueError(f"unknown operation: {command}")
         if old != new or not SETTINGS.exists():

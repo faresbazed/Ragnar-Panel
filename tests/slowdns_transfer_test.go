@@ -29,6 +29,10 @@ func newTunnel(t *testing.T, mode string) *tunnel {
 	pathsMu.Lock()
 	paths = map[turbotunnel.ClientID]*pathState{}
 	pathsMu.Unlock()
+	autoMu.Lock()
+	autoClients = map[turbotunnel.ClientID]*autoClient{}
+	autoMu.Unlock()
+	autoQueues = nil
 	t.Cleanup(func() { mtuMode = "stable" })
 
 	tn := &tunnel{t: t, id: turbotunnel.ClientID{1}}
@@ -214,7 +218,7 @@ func TestMTUModes(t *testing.T) {
 	if small >= large {
 		t.Fatalf("MTU %d for 512 bytes, %d for 900", small, large)
 	}
-	for mode, want := range map[string]int{"stable": small, "adaptive": small, "fixed": large} {
+	for mode, want := range map[string]int{"stable": small, "adaptive": small, "fixed": large, "auto": small} {
 		mtuMode = mode
 		if got, err := initialMTU(); err != nil || got != want {
 			t.Errorf("%s: MTU %d, %v; want %d", mode, got, err, want)
@@ -223,7 +227,7 @@ func TestMTUModes(t *testing.T) {
 	if mtu := mtuFor(4096); mtu > 1500 {
 		t.Errorf("MTU %d for 4096 bytes is more than KCP accepts", mtu)
 	}
-	mtuMode = "auto"
+	mtuMode = "automatic"
 	if _, err := initialMTU(); err == nil {
 		t.Error("unknown mode accepted")
 	}
@@ -338,4 +342,178 @@ func TestFixedShrinkKeepsOutstandingData(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// autoSession accepts a session for the tunnel's client the way
+// acceptSessions does and gives the tunnel's sender the MTU it was sized to.
+func (tn *tunnel) autoSession() (*kcp.UDPSession, int) {
+	tn.t.Helper()
+	conn, err := kcp.NewConn2(tn.id, nil, 0, 0, turbotunnel.NewQueuePacketConn(turbotunnel.DummyAddr{}, 0))
+	if err != nil {
+		tn.t.Fatal(err)
+	}
+	tn.t.Cleanup(func() { conn.Close() })
+	mtu := sessionStart(conn, 0)
+	if tn.sender.SetMtu(mtu) != 0 {
+		tn.t.Fatal("invalid session MTU")
+	}
+	return conn, mtu
+}
+
+func autoState(id turbotunnel.ClientID) autoClient {
+	autoMu.Lock()
+	defer autoMu.Unlock()
+	if c := autoClients[id]; c != nil {
+		return *c
+	}
+	return autoClient{}
+}
+
+func TestAutoSizesEachSessionFromItsClient(t *testing.T) {
+	old := maxUDPPayload
+	defer func() { maxUDPPayload = old }()
+	maxUDPPayload = 1448
+	tn := newTunnel(t, "auto")
+	other := turbotunnel.ClientID{2}
+	for id, budget := range map[turbotunnel.ClientID]int{tn.id: 1448, other: 512, {3}: 4096, {4}: 100} {
+		observeQuery(id, budget)
+	}
+	for id, want := range map[turbotunnel.ClientID]int{
+		tn.id: mtuFor(1448), other: mtuFor(512),
+		{3}: mtuFor(1448), {4}: mtuFor(512), // clamped to 512..-mtu
+		{5}: mtuFor(512), // no query seen
+	} {
+		conn, err := kcp.NewConn2(id, nil, 0, 0, turbotunnel.NewQueuePacketConn(turbotunnel.DummyAddr{}, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sessionStart(conn, 0); got != want {
+			t.Errorf("client %x: MTU %d, want %d", id[:1], got, want)
+		}
+		conn.Close()
+	}
+	if mtuFor(1448) <= mtuFor(512) {
+		t.Fatal("both budgets give the same MTU")
+	}
+
+	// The record of budgets is bounded.
+	for i := 0; i < maxSessions+100; i++ {
+		var id turbotunnel.ClientID
+		binary.BigEndian.PutUint32(id[4:], uint32(i))
+		observeQuery(id, 900)
+	}
+	if n := len(autoClients); n > maxSessions {
+		t.Errorf("%d clients remembered, limit %d", n, maxSessions)
+	}
+}
+
+func TestAutoNeverTruncatesAndRestartsOnceAfterShrink(t *testing.T) {
+	old := maxUDPPayload
+	defer func() { maxUDPPayload = old }()
+	maxUDPPayload = 1448
+	tn := newTunnel(t, "auto")
+	autoQueues = tn.packets
+	observeQuery(tn.id, 1448)
+	conn, mtu := tn.autoSession()
+	if mtu != mtuFor(1448) {
+		t.Fatalf("MTU %d, want %d", mtu, mtuFor(1448))
+	}
+	largest := 0
+	tn.transfer(bytes.Repeat([]byte("a"), 20000), 1448, func(buf []byte) bool {
+		if len(buf) > largest {
+			largest = len(buf)
+		}
+		return true
+	})
+	if largest <= 512 || largest > 1448 {
+		t.Fatalf("largest response %d bytes, want over 512 and at most 1448", largest)
+	}
+
+	// The client's queries now allow 512 bytes: full-size packets wait, and
+	// what is sent is an empty answer, whole and within the limit.
+	tn.send(bytes.Repeat([]byte("b"), 20000))
+	for i := 0; i < 3; i++ {
+		observeQuery(tn.id, 512)
+		buf, data := tn.response(512, false)
+		if len(data) != 0 || len(buf) > 512 || buf[2]&2 != 0 {
+			t.Fatalf("%d-byte response with %d bytes of packets, TC %v", len(buf), len(data), buf[2]&2 != 0)
+		}
+	}
+	if st := autoState(tn.id); st.conn != conn || st.misfitSince.IsZero() || st.penalty != 0 {
+		t.Fatalf("session judged before %v of misfits: %+v", autoMisfit, st)
+	}
+	if len(tn.packets.Unstash(tn.id)) != 1 {
+		t.Fatal("the packet that did not fit was not kept")
+	}
+
+	// After two seconds of that the session is closed, once, and its queue
+	// emptied.
+	autoMu.Lock()
+	autoClients[tn.id].misfitSince = time.Now().Add(-autoMisfit)
+	autoMu.Unlock()
+	if _, data := tn.response(512, false); len(data) != 0 {
+		t.Fatal("data sent while closing")
+	}
+	st := autoState(tn.id)
+	if st.conn != nil || st.penalty != 512 || time.Until(st.penaltyUntil) < autoPenalty-time.Second {
+		t.Fatalf("after closing: %+v", st)
+	}
+	if _, err := conn.Write([]byte("x")); err == nil {
+		t.Fatal("session still open")
+	}
+	if len(tn.packets.Unstash(tn.id)) != 0 || len(tn.packets.OutgoingQueue(tn.id)) != 0 {
+		t.Fatal("queue not drained")
+	}
+
+	// The replacement is sized from the budget that failed, even if a
+	// larger one is advertised again, and carries data at once.
+	observeQuery(tn.id, 1448)
+	tn.sender = kcp.NewKCP(1, func(p []byte, n int) { tn.packets.WriteTo(p[:n], tn.id) })
+	tn.sender.NoDelay(1, 10, 2, 1)
+	tn.receiver = kcp.NewKCP(1, func(p []byte, n int) { tn.sender.Input(p[:n], true, false) })
+	tn.receiver.NoDelay(1, 10, 2, 1)
+	if _, mtu := tn.autoSession(); mtu != mtuFor(512) {
+		t.Fatalf("replacement MTU %d, want %d", mtu, mtuFor(512))
+	}
+	tn.transfer(bytes.Repeat([]byte("c"), 4000), 512, func(buf []byte) bool {
+		if len(buf) > 512 {
+			t.Fatalf("%d-byte response to a 512-byte query", len(buf))
+		}
+		return true
+	})
+	if st := autoState(tn.id); st.conn == nil || !st.misfitSince.IsZero() {
+		t.Fatalf("replacement session was judged: %+v", st)
+	}
+	// The penalty lapses.
+	autoMu.Lock()
+	autoClients[tn.id].penaltyUntil = time.Now().Add(-time.Second)
+	autoMu.Unlock()
+	if _, mtu := tn.autoSession(); mtu != mtuFor(1448) {
+		t.Fatalf("MTU %d after the penalty, want %d", mtu, mtuFor(1448))
+	}
+}
+
+func TestAutoWatchdogClosesOnlySessionsWithUnfetchedData(t *testing.T) {
+	tn := newTunnel(t, "auto")
+	observeQuery(tn.id, 512)
+	conn, _ := tn.autoSession()
+	later := time.Now().Add(autoSilence + time.Second)
+
+	// An idle client: its last answer was empty, so silence means nothing.
+	tn.response(512, false)
+	if s := silentSessions(later); len(s) != 0 {
+		t.Fatal("idle session reported silent")
+	}
+	// A client that was sent data and is still asking.
+	tn.send([]byte("data"))
+	if _, data := tn.response(512, false); len(data) == 0 {
+		t.Fatal("no data sent")
+	}
+	if s := silentSessions(time.Now().Add(autoSilence / 2)); len(s) != 0 {
+		t.Fatal("session reported silent too early")
+	}
+	// The same client two seconds after it stopped.
+	if s := silentSessions(later); s[tn.id] != conn {
+		t.Fatal("silent session not reported")
+	}
 }

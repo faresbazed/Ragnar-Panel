@@ -184,7 +184,11 @@ conntrack headroom, `LimitNOFILE` everywhere.
   SlowDNS menu mirrors their manager: nameserver + CF token,
   diagnostic, SSH backend switch (OpenSSH 22 ⇄ Dropbear 109),
   resolver, MTU mode, key regeneration, and rebuild. The MTU mode is
-  **stable** (default: every packet fits a 512-byte DNS response),
+  **auto** (default: per-client, sized from the client's own EDNS
+  budget, fixed for the session; a response never exceeds what its
+  query allows, and a session whose packets stop fitting is closed so
+  that the client's next one is sized from the budget that works),
+  **stable** (every packet fits a 512-byte DNS response),
   **adaptive** (start at 512, probe the path with a data-free response
   and grow up to the saved MTU; a failed probe changes nothing) or
   **fixed** (size packets for the saved MTU from the first one).
