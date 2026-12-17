@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4.3"
+TURBO_VERSION = "turbo-v4.4"
 MTU_MODES = Path(__file__).with_name("slowdns-mtu.go")
 
 
@@ -123,6 +123,25 @@ def patch_main(text):
         ),
         "session MTU for the selected MTU mode",
     )
+    # The session's one SetMtu call uses the MTU chosen here.
+    text = _sub_once(
+        text,
+        r'(\t+)log\.Printf\("begin session %08x", conn\.GetConv\(\)\)\n',
+        r"\1mtu := sessionStart(conn, mtu)\n",
+        "per-session MTU",
+    )
+    text = _sub_once(
+        text,
+        r'(log\.Printf\("end session %08x", conn\.GetConv\(\)\)\n(\t+)conn\.Close\(\)\n)',
+        r"\1\2sessionEnd(conn)\n",
+        "forget ended sessions",
+    )
+    text = _sub_once(
+        text,
+        r"(\tttConn := turbotunnel\.NewQueuePacketConn\([^\n]*\)\n)",
+        r"\1\tgo watchSessions(ttConn)\n",
+        "session watchdog",
+    )
     text = _sub_once(
         text,
         r"(\t\tif rc := conn\.SetMtu\(mtu\); !rc \{\n\t\t\tpanic\(rc\)\n\t\t\}\n)",
@@ -187,6 +206,12 @@ def patch_main(text):
             "\t\trespMaxUDP = transportLimit(addr, respMaxUDP)"
         ),
         "recvLoop responseFor call",
+    )
+    text = _sub_once(
+        text,
+        r"(\t+)(if n == len\(clientID\) \{\n)",
+        r"\1\2\1\tobserveQuery(clientID, respMaxUDP)\n",
+        "record each client's EDNS budget",
     )
     text = _sub_once(
         text,
@@ -278,7 +303,7 @@ def patch_main(text):
             "\t\t\t}\n"
             "\t\t\tplan = planResponse(rec.ClientID, rec.Addr, respLimit)\n"
             "\t\t\tlimit := adaptivePayloadLimit(rec.Resp, plan.limit)\n"
-            "\t\t\tif limit <= 0 {\n"
+            "\t\t\tif limit <= 0 && !plan.strict {\n"
             "\t\t\t\tlimit = maxEncodedPayload\n"
             "\t\t\t}\n"
             "\t\t\tplan.start(rec.Resp, limit)\n"
@@ -297,7 +322,9 @@ def patch_main(text):
         r"(\t+)if payload\.Len\(\) == 0 \{\n(\t+// No packet length check)",
         (
             r"\1if payload.Len() == 0 && plan.deferOversize(p) {\n"
-            r"\1\tttConn.Stash(p, rec.ClientID)\n"
+            r"\1\tif !plan.drop {\n"
+            r"\1\t\tttConn.Stash(p, rec.ClientID)\n"
+            r"\1\t}\n"
             r"\1\tbreak\n"
             r"\1} else if payload.Len() == 0 {\n\2"
         ),

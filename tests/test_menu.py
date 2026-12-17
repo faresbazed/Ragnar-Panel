@@ -168,12 +168,23 @@ fi
         self.assertIn("ARGS=|ARGS=|ARGS=900|ARGS=|ARGS=|ARGS=fixed|", text)
         text = self.render("slowdns", 80, keys="5\n1\n\n0\n")
         self.assertIn("ARGS=|ARGS=|ARGS=|ARGS=|ARGS=|ARGS=stable|", text)
+        self.assertIn("4) Auto      per-client, sized from the client's own EDNS budget, fixed for the session", text)
+        text = self.render("slowdns", 80, keys="5\n4\n\n\n0\n")
+        self.assertIn("ARGS=|ARGS=|ARGS=|ARGS=|ARGS=|ARGS=auto|", text)
+        # The menu shows the stored mode; an unset one is auto, as the server gets.
+        for stored, shown in (('"auto"', "Auto · per client, 512 up to 1400"), ('""', "Auto · per client, 512 up to 1400"),
+                              ('"stable"', "Stable · 512-byte packets"), ('"fixed"', "Fixed · 1400"),
+                              ('"bogus"', "Unknown mode: bogus")):
+            (self.base / "settings.json").write_text('{"slowdns_mtu":1400,"slowdns_mtu_mode":%s}' % stored)
+            self.assertRegex(self.render("slowdns", 80, keys="0\n"), r"MTU\s+" + shown)
+        (self.base / "settings.json").write_text('{"slowdns_mtu":1400}')
+        self.assertRegex(self.render("slowdns", 80, keys="0\n"), r"MTU\s+Auto · per client, 512 up to 1400")
 
     def test_empty_fields_keep_their_positions(self):
         (self.base / "settings.json").write_text('{"slowdns_target":109,"slowdns_mtu":1400}')
         text = self.render("slowdns", 80)
         for pattern in (r"Nameserver\s+Not set", r"Public key\s+Not generated",
-                        r"Resolver\s+1\.1\.1\.1:53", r"SSH\s+127\.0\.0\.1:109", r"MTU\s+Stable"):
+                        r"Resolver\s+1\.1\.1\.1:53", r"SSH\s+127\.0\.0\.1:109", r"MTU\s+Auto"):
             self.assertRegex(text, pattern)
         dashboard = self.render("dashboard", 80)
         self.assertRegex(dashboard, r"│ 14\s+│ 3\s+│ 1.2 GiB\s+│ 8.4 GiB")

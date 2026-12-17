@@ -15,7 +15,9 @@
 #     (IPv4 + IPv6), their Cloudflare API auto-provisioning,
 #     their systemd unit shape (-mtu, NAT ExecStartPre)
 #   * MTU modes (core/slowdns-mtu.go, -mtu-mode):
-#       stable    every packet fits a 512-byte DNS response (default)
+#       auto      per-client, sized from the client's own EDNS budget,
+#                 fixed for the session (default)
+#       stable    every packet fits a 512-byte DNS response
 #       adaptive  start at 512, probe the path and grow up to MTU
 #       fixed     size packets for MTU from the start
 #     adaptive and fixed also answer DNS over TCP 53, so a resolver that
@@ -42,7 +44,7 @@ SD_DIR="$BASE/slowdns"
 THEIR_DIR="/etc/vps-panel/slowdns"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
-TURBO_VERSION="turbo-v4.3"
+TURBO_VERSION="turbo-v4.4"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 UNIT=/etc/systemd/system/slowdns.service
 mkdir -p "$SD_DIR" "$THEIR_DIR" || exit 1
@@ -341,8 +343,8 @@ IPTABLES_BIN=$(command -v iptables || echo /usr/sbin/iptables)
 IP6TABLES_BIN=$(command -v ip6tables || true)
 firewall_prestart() {
     local fw loopback port rule proto protos=udp
-    # Only the modes that send large packets need the TCP retry path.
-    [ "$MTU_MODE" = stable ] || protos="udp tcp"
+    # Only the modes that can send more than a query allows need the TCP retry path.
+    case "$MTU_MODE" in stable|auto) ;; *) protos="udp tcp" ;; esac
     for fw in "$IPTABLES_BIN" "$IP6TABLES_BIN"; do
         [ -n "$fw" ] || continue
         loopback=127.0.0.0/8
@@ -361,8 +363,8 @@ firewall_prestart() {
                 "$fw" "$(printf -- "$rule" -C '-m comment --comment ragnar-slowdns')" \
                 "$fw" "$(printf -- "$rule" -I '-m comment --comment ragnar-slowdns')"
         done; done
-        # Stable answers over UDP only: hand TCP 53 back.
-        [ "$MTU_MODE" = stable ] || continue
+        # Stable and auto answer over UDP only: hand TCP 53 back.
+        case "$MTU_MODE" in stable|auto) ;; *) continue ;; esac
         rule="-t nat -D PREROUTING ! -d $loopback -p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300"
         printf 'ExecStartPre=-/bin/sh -c "while \x27%s\x27 %s 2>/dev/null; do :; done"\n' "$fw" "$rule"
     done

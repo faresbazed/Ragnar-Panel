@@ -21,8 +21,9 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.3\n", target="",
-                  reapply=None, fail_once="", rotate=False, existing_socks_unit=None):
+                  existing=False, fail_insert=False, marker="turbo-v4.4\n", target="",
+                  reapply=None, fail_once="", rotate=False, existing_socks_unit=None,
+                  stored_mtu=None):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -32,7 +33,10 @@ class SlowDNSSetupTests(unittest.TestCase):
                 (slowdns / ".turbo_kcp_patched").write_text(marker)
             (slowdns / "server.key").write_text("private-key\n")
             (slowdns / "server.pub").write_text("public-key\n")
-            (base / "settings.json").write_text(json.dumps({"ns": stored_nameserver}))
+            stored = {"ns": stored_nameserver}
+            if stored_mtu is not None:
+                stored["slowdns_mtu"] = stored_mtu
+            (base / "settings.json").write_text(json.dumps(stored))
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             log = tmp / "commands.log"
@@ -104,6 +108,7 @@ class SlowDNSSetupTests(unittest.TestCase):
                         self.assertEqual((folder / "server.key").read_text(), "rotated\n")
                         self.assertEqual((folder / "server.pub").read_text(), "new-public\n")
             commands = log.read_text().splitlines()
+            self.settings = json.loads((base / "settings.json").read_text())
             if os.environ.get("SLOWDNS_TRACE"):
                 print(f"nameserver={nameserver!r}, stored={stored_nameserver!r}")
                 print(result.stdout, end="")
@@ -219,21 +224,33 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("systemctl restart slowdns", commands)
 
     def test_mtu_mode_is_saved_and_applied(self):
+        # A profile with no mode moves to auto, and the move is saved.
         _, unit, _ = self.run_setup("ns.example.com")
-        self.assertIn(" -mtu 1232 -mtu-mode stable ", unit)
-        # Stable takes no TCP, and gives back a redirect an earlier mode added.
-        self.assertNotIn("INPUT -p tcp", unit)
-        self.assertNotIn("-p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300 ||", unit)
-        self.assertIn("-t nat -D PREROUTING ! -d 127.0.0.0/8 -p tcp --dport 53", unit)
+        self.assertIn(" -mtu 1232 -mtu-mode auto ", unit)
+        self.assertEqual(self.settings["slowdns_mtu_mode"], "auto")
+        # An MTU from before there were modes does not stop the move.
+        _, unit, _ = self.run_setup("ns.example.com", stored_mtu=100)
+        self.assertIn(" -mtu 100 -mtu-mode auto ", unit)
+        for mode in ("auto", "stable"):
+            with self.subTest(mode=mode):
+                _, unit, _ = self.run_setup("ns.example.com", reapply=["", "", "", "", "", mode])
+                self.assertIn(f" -mtu 1232 -mtu-mode {mode} ", unit)
+                self.assertEqual(self.settings["slowdns_mtu_mode"], mode)
+                # These never answer with more than a query allows: they take
+                # no TCP, and give back a redirect an earlier mode added.
+                self.assertNotIn("INPUT -p tcp", unit)
+                self.assertNotIn("-p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300 ||", unit)
+                self.assertIn("-t nat -D PREROUTING ! -d 127.0.0.0/8 -p tcp --dport 53", unit)
         for mode, mtu in (("adaptive", ""), ("fixed", "900")):
             with self.subTest(mode=mode):
                 commands, unit, _ = self.run_setup("ns.example.com", reapply=["", "", mtu, "", "", mode])
                 self.assertIn(f" -mtu {mtu or 1232} -mtu-mode {mode} ", unit)
+                self.assertEqual(self.settings["slowdns_mtu_mode"], mode)
                 self.assertIn("systemctl restart slowdns", commands)
                 # Large packets need the resolver's TCP retry to reach the server.
                 self.assertEqual(unit.count("-p tcp --dport 53 -m comment --comment ragnar-slowdns "
                                             "-j REDIRECT --to-ports 5300"), 4)
-        for args in (["", "", "", "", "", "auto"], ["", "", "100"]):
+        for args in (["", "", "", "", "", "automatic"], ["", "", "100"]):
             with self.subTest(args=args), self.assertRaises(AssertionError):
                 self.run_setup("ns.example.com", reapply=args)
 
@@ -272,6 +289,7 @@ func acceptStreams() {
 \tsmuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
 }
 func acceptSessions() {
+\t\tlog.Printf("begin session %08x", conn.GetConv())
 \t\tconn.SetNoDelay(
 \t\t\t0,
 \t\t\t0,
@@ -350,6 +368,7 @@ func computeMaxEncodedPayload(limit int) int {
 \treturn 0
 }
 func run() {
+\tttConn := turbotunnel.NewQueuePacketConn(turbotunnel.DummyAddr{}, idleTimeout*2)
 \tmaxEncodedPayload := computeMaxEncodedPayload(maxUDPPayload)
 \tmtu := maxEncodedPayload - 2
 \tch := make(chan *record, 100)
@@ -382,7 +401,13 @@ func main() {
             "conn.SetWindowSize(2048, 2048)",
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
+            "\t\tmtu := sessionStart(conn, mtu)\n",
             "conn.SetMtu(mtu)",
+            "\t\t\t\tconn.Close()\n\t\t\t\tsessionEnd(conn)\n",
+            "\tgo watchSessions(ttConn)\n",
+            "\t\tif n == len(clientID) {\n\t\t\tobserveQuery(clientID, respMaxUDP)\n",
+            "if limit <= 0 && !plan.strict {",
+            "if !plan.drop {\n",
             "func adaptivePayloadLimit(",
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
             "uc.SetReadBuffer(16 * 1024 * 1024)",
@@ -416,8 +441,11 @@ func main() {
         self.assertNotIn("defer done()", patched_mygod)
 
         for source in (patched_bam, patched_mygod):
-            # Only the original deferred cleanup may close the session.
+            # main.go closes a session only in its original deferred cleanup,
+            # and sets its MTU once; auto's own close is in slowdns-mtu.go.
             self.assertEqual(source.count(".Close()"), 1)
+            self.assertEqual(source.count(".SetMtu("), 1)
+            self.assertNotIn('log.Printf("begin session', source)
             self.assertIn('log.Printf("end session %08x", conn.GetConv())\n\t\t\t\tconn.Close()', source)
             self.assertNotIn("clientSessions", source)
             self.assertNotIn("clientMaxUDP", source)
@@ -427,6 +455,14 @@ func main() {
             self.assertIn("return computeMaxEncodedPayload(min(maxUDPPayload, 512)) - 2", source)
             self.assertIn("limit := adaptivePayloadLimit(rec.Resp, plan.limit)", source)
             self.assertIn("truncLimit := rec.MaxUDP", source)
+
+        modes = (ROOT / "core/slowdns-mtu.go").read_text()
+        self.assertIn('log.Printf("begin session %08x mode auto budget %d mtu %d", conn.GetConv(), budget, mtu)', modes)
+        # One close for a session that auto gives up on, shared by the
+        # misfit timer and the watchdog; auto itself never calls SetMtu.
+        auto = modes[modes.index("// autoClient is"):modes.index("// tcpPeer is")]
+        self.assertEqual(auto.count(".Close()"), 1)
+        self.assertNotIn("SetMtu", auto)
 
         with self.assertRaises(ValueError):
             patch.patch_consts("package turbotunnel\n")
