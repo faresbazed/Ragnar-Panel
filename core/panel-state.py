@@ -123,7 +123,8 @@ def save_settings(command, args):
             if command == "slowdns-profile":
                 print("\x1f".join(fields))
                 return
-            if unset and {k: v for k, v in new.items() if k != "slowdns_mtu_mode"} == old:
+            if unset and all(new.get(k) == old.get(k)
+                             for k in (new.keys() | old.keys()) - {"slowdns_mtu_mode"}):
                 new = old
         else:
             raise ValueError(f"unknown operation: {command}")

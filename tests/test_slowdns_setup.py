@@ -228,6 +228,22 @@ class SlowDNSSetupTests(unittest.TestCase):
         _, unit, _ = self.run_setup("ns.example.com")
         self.assertIn(" -mtu 1232 -mtu-mode auto ", unit)
         self.assertEqual(self.settings["slowdns_mtu_mode"], "auto")
+        # A run that changes nothing else leaves the file as it was.
+        for stored in ({}, {"slowdns_mtu_mode": ""}, {"slowdns_mtu_mode": None}):
+            with self.subTest(stored=stored), tempfile.TemporaryDirectory() as directory:
+                settings = Path(directory) / "settings.json"
+                text = json.dumps({"ns": "ns.example.com", **stored})
+                settings.write_text(text)
+                profile = subprocess.run(
+                    ["python3", str(ROOT / "core/panel-state.py"), "slowdns-settings"],
+                    env={**os.environ, "RAGNAR_DIR": directory}, capture_output=True, text=True)
+                self.assertEqual(profile.returncode, 0, profile.stderr)
+                self.assertEqual(settings.read_text(), text)
+                changed = subprocess.run(
+                    ["python3", str(ROOT / "core/panel-state.py"), "slowdns-settings", "", "1300"],
+                    env={**os.environ, "RAGNAR_DIR": directory}, capture_output=True, text=True)
+                self.assertEqual(changed.returncode, 0, changed.stderr)
+                self.assertEqual(json.loads(settings.read_text())["slowdns_mtu_mode"], "auto")
         # An MTU from before there were modes does not stop the move.
         _, unit, _ = self.run_setup("ns.example.com", stored_mtu=100)
         self.assertIn(" -mtu 100 -mtu-mode auto ", unit)
