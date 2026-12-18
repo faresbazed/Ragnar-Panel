@@ -15,6 +15,34 @@ SLOWDNS = (("ns", "nameserver"), ("slowdns_mtu", "mtu"),
            ("slowdns_mtu_mode", "mtu_mode"))
 SLOWDNS_MTU_MODES = ("stable", "adaptive", "fixed", "auto")
 
+# SlowDNS core settings: key -> (default, lowest, highest). A default of None
+# leaves the kernel value to the panel's own tuning. Only values that differ
+# from the default are saved, so an untouched panel keeps today's behaviour.
+SLOWDNS_CORE = {
+    "buffer_max": (None, 65536, 2147483647),    # net.core.rmem_max / wmem_max
+    "udp_mem": (None, 1, 2147483647),           # net.ipv4.udp_mem, three page counts
+    "backlog": (None, 100, 10000000),           # net.core.netdev_max_backlog
+    "udp_buffer_min": (None, 4096, 16777216),   # net.ipv4.udp_rmem_min / udp_wmem_min
+    "queue_size": (2048, 128, 65536),
+    "workers": (16, 1, 256),
+    "smux_stream": (4, 1, 64),                  # MB per stream
+    "smux_session": (16, 1, 256),               # MB per session
+    "kcp_window": (2048, 32, 32768),
+    "probe_timeout": (1000, 100, 10000),        # ms, adaptive MTU mode
+    "probe_retry": (1000, 100, 60000),          # ms
+    "probe_step": (32, 8, 512),                 # bytes
+    "tcp_fallback": ("auto", None, None),       # auto or off
+}
+SLOWDNS_CORE_SYSCTL = (("buffer_max", ("net.core.rmem_max", "net.core.wmem_max")),
+                       ("udp_mem", ("net.ipv4.udp_mem",)),
+                       ("backlog", ("net.core.netdev_max_backlog",)),
+                       ("udp_buffer_min", ("net.ipv4.udp_rmem_min", "net.ipv4.udp_wmem_min")))
+SLOWDNS_CORE_FLAGS = (("queue_size", "-queue-size", ""), ("workers", "-workers", ""),
+                      ("smux_stream", "-smux-stream-mb", ""), ("smux_session", "-smux-session-mb", ""),
+                      ("kcp_window", "-kcp-window", ""), ("probe_timeout", "-probe-timeout", "ms"),
+                      ("probe_retry", "-probe-retry", "ms"), ("probe_step", "-probe-step", ""),
+                      ("tcp_fallback", "-tcp-fallback", ""))
+
 
 def read_object(path):
     if not os.path.lexists(path):
@@ -131,11 +159,93 @@ def save_settings(command, args):
         if old != new or not SETTINGS.exists():
             ragnar._atomic_json(str(SETTINGS), json.dumps(new, indent=2), mode=0o600)
 
+def core_value(key, text):
+    default, low, high = SLOWDNS_CORE[key]
+    text = " ".join(text.split())
+    if text.lower() in ("", "default"):
+        return default
+    if key == "tcp_fallback":
+        if text.lower() not in ("auto", "off"):
+            raise ValueError("SlowDNS TCP fallback must be auto or off")
+        return text.lower()
+    try:
+        numbers = [int(part) for part in text.split(" ")]
+    except ValueError:
+        raise ValueError(f"SlowDNS {key} must be a whole number") from None
+    if any(not low <= n <= high for n in numbers):
+        raise ValueError(f"SlowDNS {key} must be between {low} and {high}")
+    if key == "udp_mem":
+        if len(numbers) != 3 or numbers != sorted(numbers):
+            raise ValueError("SlowDNS udp_mem needs three rising page counts: min pressure max")
+        return " ".join(map(str, numbers))
+    if len(numbers) != 1:
+        raise ValueError(f"SlowDNS {key} must be a single number")
+    return numbers[0]
+
+
+def core_settings(settings):
+    """The saved overrides, checked, and the effective values."""
+    saved = settings.get("slowdns_core")
+    saved = {} if saved is None else saved
+    if not isinstance(saved, dict):
+        raise ValueError(f"expected an object for slowdns_core in {SETTINGS}")
+    custom = {}
+    for key, value in saved.items():
+        if key not in SLOWDNS_CORE:
+            raise ValueError(f"unknown SlowDNS core setting: {key}")
+        value = core_value(key, str(value))
+        if value != SLOWDNS_CORE[key][0]:
+            custom[key] = value
+    values = {key: custom.get(key, spec[0]) for key, spec in SLOWDNS_CORE.items()}
+    if values["smux_stream"] > values["smux_session"]:
+        raise ValueError("SlowDNS smux_stream cannot be larger than smux_session")
+    return custom, values
+
+
+def slowdns_core(args):
+    action, args = (args[0], args[1:]) if args else ("show", [])
+    with ragnar.account_lock():
+        old = read_object(SETTINGS)
+        if action in ("set", "reset"):
+            new = dict(old)
+            saved = {} if action == "reset" else dict(core_settings(old)[0])
+            for pair in args if action == "set" else ():
+                key, sep, value = pair.partition("=")
+                if not sep or key not in SLOWDNS_CORE:
+                    raise ValueError(f"unknown SlowDNS core setting: {pair}")
+                saved[key] = core_value(key, value)
+            custom, _ = core_settings({"slowdns_core": saved})
+            new.pop("slowdns_core", None)
+            if custom:
+                new["slowdns_core"] = custom
+            if new != old:
+                ragnar._atomic_json(str(SETTINGS), json.dumps(new, indent=2), mode=0o600)
+            return
+        custom, values = core_settings(old)
+    if action == "show":
+        # Kernel fields are empty while the panel's own tuning applies.
+        print("\x1f".join("" if values[key] is None else str(values[key])
+                          for key in SLOWDNS_CORE) + "\x1f" + str(len(custom)))
+    elif action == "sysctl":
+        for key, names in SLOWDNS_CORE_SYSCTL:
+            for name in names if key in custom else ():
+                print(f"{name} = {custom[key]}")
+    elif action == "unit":
+        # TCP fallback is only useful to the modes that can outgrow a query.
+        mode = args[0] if args else old.get("slowdns_mtu_mode") or "auto"
+        tcp = values["tcp_fallback"] == "auto" and mode in ("adaptive", "fixed")
+        flags = [f"{flag} {custom[key]}{unit}" for key, flag, unit in SLOWDNS_CORE_FLAGS if key in custom]
+        print(" ".join(flags) + "\x1f" + ("yes" if tcp else "no"))
+    else:
+        raise ValueError(f"unknown operation: slowdns-core {action}")
+
 
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "validate":
             validate(Path(sys.argv[2]))
+        elif sys.argv[1] == "slowdns-core":
+            slowdns_core(sys.argv[2:])
         else:
             save_settings(sys.argv[1], sys.argv[2:])
     except (OSError, ValueError) as exc:

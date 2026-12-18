@@ -517,3 +517,33 @@ func TestAutoWatchdogClosesOnlySessionsWithUnfetchedData(t *testing.T) {
 		t.Fatal("silent session not reported")
 	}
 }
+
+// The core settings are checked before they size anything, and the queue
+// size reaches the turbotunnel queues.
+func TestCoreSettings(t *testing.T) {
+	defer func(q, w, s int, tcp string) {
+		queueSize, sendWorkers, smuxStreamMB, tcpFallback = q, w, s, tcp
+		turbotunnel.QueueSize = q
+	}(queueSize, sendWorkers, smuxStreamMB, tcpFallback)
+	if queueSize != 2048 || sendWorkers != 16 || smuxStreamMB != 4 || smuxSessionMB != 16 ||
+		kcpWindow != 2048 || probeTimeoutMax != time.Second || probeRetry != time.Second ||
+		probeStep != 32 || tcpFallback != "auto" || turbotunnel.QueueSize != 2048 {
+		t.Fatal("the defaults changed")
+	}
+	queueSize = 4096
+	if err := applyCoreSettings(); err != nil || turbotunnel.QueueSize != 4096 {
+		t.Fatalf("queue size %d, err %v", turbotunnel.QueueSize, err)
+	}
+	sendWorkers = 0
+	if applyCoreSettings() == nil {
+		t.Fatal("0 workers accepted")
+	}
+	sendWorkers, smuxStreamMB = 16, 32
+	if applyCoreSettings() == nil {
+		t.Fatal("a stream buffer larger than the session buffer accepted")
+	}
+	smuxStreamMB, tcpFallback = 4, "on"
+	if applyCoreSettings() == nil {
+		t.Fatal("unknown TCP fallback accepted")
+	}
+}

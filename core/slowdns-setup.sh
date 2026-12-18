@@ -44,7 +44,7 @@ SD_DIR="$BASE/slowdns"
 THEIR_DIR="/etc/vps-panel/slowdns"
 BIN=/usr/local/bin/dnstt-server
 MARKER="$SD_DIR/.turbo_kcp_patched"
-TURBO_VERSION="turbo-v4.4"
+TURBO_VERSION="turbo-v4.5"
 BUILD_LOG=/tmp/ragnar-slowdns-build.log
 UNIT=/etc/systemd/system/slowdns.service
 mkdir -p "$SD_DIR" "$THEIR_DIR" || exit 1
@@ -113,6 +113,50 @@ cur=$(sysctl -n net.core.netdev_max_backlog 2>/dev/null || echo 0)
 if [ "${cur:-0}" -lt 16384 ]; then
     sysctl -w net.core.netdev_max_backlog=16384 >/dev/null 2>&1 || true
 fi
+
+# SlowDNS core settings (menu: SlowDNS > Core settings). Kernel values the
+# user set replace the floors above; the value each one replaced is kept so
+# "reset to defaults" can put it back without a reboot.
+SYSCTL_BIN=$(command -v sysctl || echo /sbin/sysctl)
+CORE_SAVED="$SD_DIR/.core_sysctl_saved"
+core_sysctl=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-core sysctl) || exit 1
+core_unit=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-core unit "$MTU_MODE") || exit 1
+IFS=$'\x1f' read -r CORE_FLAGS TCP_FALLBACK <<< "$core_unit"
+if [ -n "$NS" ]; then
+    if [ -s "$CORE_SAVED" ]; then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            if [ -z "$core_sysctl" ] || ! grep -q "^${line%% = *} = " <<< "$core_sysctl"; then
+                "$SYSCTL_BIN" -w "${line%% = *}=${line#* = }" >/dev/null 2>&1 || true
+            else
+                kept="${kept:-}$line"$'\n'
+            fi
+        done < "$CORE_SAVED"
+    fi
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        k=${line%% = *}
+        if ! grep -q "^$k = " <<< "${kept:-}"; then
+            cur=$("$SYSCTL_BIN" -n "$k" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/ $//')
+            [ -z "$cur" ] || kept="${kept:-}$k = $cur"$'\n'
+        fi
+        "$SYSCTL_BIN" -w "$k=${line#* = }" >/dev/null 2>&1 \
+            || say "WARNING: the kernel refused $k = ${line#* = }"
+    done <<< "$core_sysctl"
+    if [ -n "${kept:-}" ]; then
+        printf '%s' "$kept" > "$CORE_SAVED" || exit 1
+    else
+        rm -f "$CORE_SAVED"
+    fi
+fi
+# The unit sets them again at every start, so they survive a reboot.
+core_sysctl_prestart() {
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        printf 'ExecStartPre=-%s -w "%s=%s"\n' "$SYSCTL_BIN" "${line%% = *}" "${line#* = }"
+    done <<< "$core_sysctl"
+}
 
 # ---------------------------------------------------------------------
 # Go toolchain (dnstt needs Go >= 1.21)
@@ -344,7 +388,7 @@ IP6TABLES_BIN=$(command -v ip6tables || true)
 firewall_prestart() {
     local fw loopback port rule proto protos=udp
     # Only the modes that can send more than a query allows need the TCP retry path.
-    case "$MTU_MODE" in stable|auto) ;; *) protos="udp tcp" ;; esac
+    [ "$TCP_FALLBACK" != yes ] || protos="udp tcp"
     for fw in "$IPTABLES_BIN" "$IP6TABLES_BIN"; do
         [ -n "$fw" ] || continue
         loopback=127.0.0.0/8
@@ -363,8 +407,8 @@ firewall_prestart() {
                 "$fw" "$(printf -- "$rule" -C '-m comment --comment ragnar-slowdns')" \
                 "$fw" "$(printf -- "$rule" -I '-m comment --comment ragnar-slowdns')"
         done; done
-        # Stable and auto answer over UDP only: hand TCP 53 back.
-        case "$MTU_MODE" in stable|auto) ;; *) continue ;; esac
+        # Without the TCP fallback, answers go over UDP only: hand TCP 53 back.
+        [ "$TCP_FALLBACK" != yes ] || continue
         rule="-t nat -D PREROUTING ! -d $loopback -p tcp --dport 53 -m comment --comment ragnar-slowdns -j REDIRECT --to-ports 5300"
         printf 'ExecStartPre=-/bin/sh -c "while \x27%s\x27 %s 2>/dev/null; do :; done"\n' "$fw" "$rule"
     done
@@ -416,7 +460,8 @@ After=network.target ssh.service dropbear.service
 Type=simple
 LimitNOFILE=1000000
 $(firewall_prestart)
-ExecStart=$BIN -udp :5300 -mtu ${MTU} -mtu-mode ${MTU_MODE} -privkey-file $SD_DIR/server.key ${NS} 127.0.0.1:${TARGET}
+$(core_sysctl_prestart)
+ExecStart=$BIN -udp :5300 -mtu ${MTU} -mtu-mode ${MTU_MODE}${CORE_FLAGS:+ $CORE_FLAGS} -privkey-file $SD_DIR/server.key ${NS} 127.0.0.1:${TARGET}
 Restart=always
 RestartSec=2
 

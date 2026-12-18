@@ -47,9 +47,6 @@ const (
 
 	advertBucket    = 15 * time.Second // growth waits out a mixed resolver pool
 	probeTimeoutMin = 300 * time.Millisecond
-	probeTimeoutMax = 1 * time.Second
-	probeRetry      = 1 * time.Second
-	probeStep       = 32 // stop searching when the gap is smaller than this
 	rescueTimeout   = 2 * time.Second
 	failBackoffMin  = 1 * time.Minute
 	failBackoffMax  = 16 * time.Minute
@@ -69,6 +66,17 @@ const (
 var (
 	mtuMode = "stable"
 
+	// SlowDNS core settings; the defaults are the panel's tuned values.
+	queueSize       = 2048
+	sendWorkers     = 16
+	smuxStreamMB    = 4
+	smuxSessionMB   = 16
+	kcpWindow       = 2048
+	probeTimeoutMax = 1 * time.Second
+	probeRetry      = 1 * time.Second
+	probeStep       = 32 // stop searching when the gap is smaller than this
+	tcpFallback     = "auto"
+
 	mtuCacheMu sync.Mutex
 	mtuCache   = map[int]int{}
 
@@ -83,6 +91,42 @@ var (
 
 func init() {
 	flag.StringVar(&mtuMode, "mtu-mode", mtuMode, "stable, adaptive, fixed or auto")
+	flag.IntVar(&queueSize, "queue-size", queueSize, "packets queued per client and for the listener")
+	flag.IntVar(&sendWorkers, "workers", sendWorkers, "parallel response senders")
+	flag.IntVar(&smuxStreamMB, "smux-stream-mb", smuxStreamMB, "smux receive buffer per stream, in MB")
+	flag.IntVar(&smuxSessionMB, "smux-session-mb", smuxSessionMB, "smux receive buffer per session, in MB")
+	flag.IntVar(&kcpWindow, "kcp-window", kcpWindow, "KCP send and receive window, in packets")
+	flag.DurationVar(&probeTimeoutMax, "probe-timeout", probeTimeoutMax, "longest wait for an adaptive size probe")
+	flag.DurationVar(&probeRetry, "probe-retry", probeRetry, "pause after a failed adaptive size probe")
+	flag.IntVar(&probeStep, "probe-step", probeStep, "adaptive probing stops when the gap is under this many bytes")
+	flag.StringVar(&tcpFallback, "tcp-fallback", tcpFallback, "auto (adaptive and fixed answer DNS over TCP) or off")
+}
+
+// applyCoreSettings checks the core settings before any queue is created.
+func applyCoreSettings() error {
+	for _, v := range []struct {
+		name          string
+		value, lo, hi int
+	}{
+		{"-queue-size", queueSize, 1, 1 << 20},
+		{"-workers", sendWorkers, 1, 256},
+		{"-smux-stream-mb", smuxStreamMB, 1, smuxSessionMB},
+		{"-smux-session-mb", smuxSessionMB, 1, 1024},
+		{"-kcp-window", kcpWindow, 1, 32768},
+		{"-probe-step", probeStep, 1, 1024},
+	} {
+		if v.value < v.lo || v.value > v.hi {
+			return fmt.Errorf("%s %d is outside %d-%d", v.name, v.value, v.lo, v.hi)
+		}
+	}
+	if probeTimeoutMax <= 0 || probeRetry <= 0 {
+		return fmt.Errorf("-probe-timeout and -probe-retry must be positive")
+	}
+	if tcpFallback != "auto" && tcpFallback != "off" {
+		return fmt.Errorf("unknown -tcp-fallback %q (want auto or off)", tcpFallback)
+	}
+	turbotunnel.QueueSize = queueSize
+	return nil
 }
 
 // mtuFor returns the KCP MTU whose packets fit any response of udpSize bytes.
@@ -101,6 +145,9 @@ func mtuFor(udpSize int) int {
 }
 
 func initialMTU() (int, error) {
+	if err := applyCoreSettings(); err != nil {
+		return 0, err
+	}
 	switch mtuMode {
 	case "stable", "adaptive", "auto":
 		// auto sizes each session itself; this is only the listener's default.
@@ -366,7 +413,8 @@ func (plan *responsePlan) deferOversize(p []byte) bool {
 	}
 	st.rescueUsed = now
 	if now.Sub(st.progressAt) > rescueTimeout && now.Sub(st.rescueAt) > rescueTimeout {
-		st.rescueTC, st.rescueAt = !st.rescueTC, now
+		// Without the TCP listener a TC=1 answer can never be retried.
+		st.rescueTC, st.rescueAt = !st.rescueTC && tcpFallback != "off", now
 		how := "oversized responses"
 		if st.rescueTC {
 			how = "TCP retries"
@@ -756,7 +804,7 @@ type dnsMux struct {
 // withTCPFallback listens for DNS over TCP on the UDP listener's port. The
 // modes that never send a response larger than its query allows do not need it.
 func withTCPFallback(udp net.PacketConn) net.PacketConn {
-	if mtuMode == "stable" || mtuMode == "auto" {
+	if mtuMode == "stable" || mtuMode == "auto" || tcpFallback == "off" {
 		return udp
 	}
 	local, ok := udp.LocalAddr().(*net.UDPAddr)
