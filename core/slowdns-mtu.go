@@ -60,9 +60,7 @@ const (
 	autoPenalty = 60 * time.Second // how long a budget that failed caps the client's sessions
 	autoWatch   = 1 * time.Second
 
-	tcpMaxConns  = 256
-	tcpWriteWait = 100 * time.Millisecond
-	tcpIdle      = 10 * time.Second
+	tcpIdle = 10 * time.Second
 )
 
 var (
@@ -78,6 +76,8 @@ var (
 	probeRetry      = 1 * time.Second
 	probeStep       = 32 // stop searching when the gap is smaller than this
 	tcpFallback     = "auto"
+	tcpMaxConns     = 512
+	tcpWriteWait    = 100 * time.Millisecond
 
 	mtuCacheMu sync.Mutex
 	mtuCache   = map[int]int{}
@@ -102,6 +102,8 @@ func init() {
 	flag.DurationVar(&probeRetry, "probe-retry", probeRetry, "pause after a failed adaptive size probe")
 	flag.IntVar(&probeStep, "probe-step", probeStep, "adaptive probing stops when the gap is under this many bytes")
 	flag.StringVar(&tcpFallback, "tcp-fallback", tcpFallback, "auto (adaptive and fixed answer DNS over TCP) or off")
+	flag.IntVar(&tcpMaxConns, "tcp-conns", tcpMaxConns, "DNS-over-TCP connections served at once")
+	flag.DurationVar(&tcpWriteWait, "tcp-write-wait", tcpWriteWait, "longest wait to send one DNS-over-TCP response")
 }
 
 // applyCoreSettings checks the core settings before any queue is created.
@@ -116,6 +118,7 @@ func applyCoreSettings() error {
 		{"-smux-session-mb", smuxSessionMB, 1, 1024},
 		{"-kcp-window", kcpWindow, 1, 32768},
 		{"-probe-step", probeStep, 1, 1024},
+		{"-tcp-conns", tcpMaxConns, 1, 4096},
 	} {
 		if v.value < v.lo || v.value > v.hi {
 			return fmt.Errorf("%s %d is outside %d-%d", v.name, v.value, v.lo, v.hi)
@@ -123,6 +126,10 @@ func applyCoreSettings() error {
 	}
 	if probeTimeoutMax <= 0 || probeRetry <= 0 {
 		return fmt.Errorf("-probe-timeout and -probe-retry must be positive")
+	}
+	// A TCP peer that stops reading holds a send worker for this long.
+	if tcpWriteWait <= 0 || tcpWriteWait > time.Second {
+		return fmt.Errorf("-tcp-write-wait %v is outside 1ms-1s", tcpWriteWait)
 	}
 	if tcpFallback != "auto" && tcpFallback != "off" {
 		return fmt.Errorf("unknown -tcp-fallback %q (want auto or off)", tcpFallback)

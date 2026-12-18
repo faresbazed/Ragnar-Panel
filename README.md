@@ -207,7 +207,8 @@ conntrack headroom, `LimitNOFILE` everywhere.
   `udp_rmem_min`/`udp_wmem_min`) and the DNSTT engine values
   (QueueSize, sendLoop workers, SMUX buffers, KCP window, adaptive
   probe timing, whose retry pause doubles per failed probe with
-  jitter, TCP fallback). Only changed values are saved, in
+  jitter, TCP fallback connections and write wait; 512 and
+  100 ms by default). Only changed values are saved, in
   `slowdns_core` in `settings.json`; saving restarts SlowDNS without a
   rebuild, and **Reset to defaults** restores the built-in values and
   the kernel values they replaced.

@@ -527,7 +527,8 @@ func TestCoreSettings(t *testing.T) {
 	}(queueSize, sendWorkers, smuxStreamMB, tcpFallback)
 	if queueSize != 2048 || sendWorkers != 16 || smuxStreamMB != 4 || smuxSessionMB != 16 ||
 		kcpWindow != 2048 || probeTimeoutMax != time.Second || probeRetry != time.Second ||
-		probeStep != 32 || tcpFallback != "auto" || turbotunnel.QueueSize != 2048 {
+		probeStep != 32 || tcpFallback != "auto" || tcpMaxConns != 512 ||
+		tcpWriteWait != 100*time.Millisecond || turbotunnel.QueueSize != 2048 {
 		t.Fatal("the defaults changed")
 	}
 	queueSize = 4096
@@ -555,6 +556,19 @@ func TestCoreSettings(t *testing.T) {
 	if applyCoreSettings() == nil {
 		t.Fatal("unknown TCP fallback accepted")
 	}
+	tcpFallback, tcpMaxConns = "auto", 0
+	if applyCoreSettings() == nil {
+		t.Fatal("0 TCP connections accepted")
+	}
+	tcpMaxConns, tcpWriteWait = 512, 0
+	if applyCoreSettings() == nil {
+		t.Fatal("no TCP write wait accepted")
+	}
+	tcpWriteWait = 2 * time.Second
+	if applyCoreSettings() == nil {
+		t.Fatal("a TCP write wait over a second accepted")
+	}
+	tcpWriteWait = 100 * time.Millisecond
 }
 
 // Failed probes wait longer each time, never less than -probe-retry and never
