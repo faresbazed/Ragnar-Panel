@@ -310,6 +310,37 @@ assert 'busy-web-user' in ragnar.load_ssh()
                       'name="password"', 'name="enabled"'):
             self.assertIn(field, page)
 
+    def test_services_page_names_the_saved_slowdns_mtu_mode(self):
+        op = self.opener()
+        self.login(op)
+        path = os.path.join(self.tmp, "settings.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                before = fh.read()
+        except OSError:
+            before = None
+        saved = json.loads(before or "{}")
+        try:
+            for mode, shown in ((None, "Auto · per client, 512 up to 1440"),
+                                ("adaptive", "Adaptive · 512 up to 1440"),
+                                ("stable", "Stable · 512-byte packets"), ("fixed", "Fixed · 1440"),
+                                ("bogus", "Unknown mode: bogus")):
+                data = dict(saved, slowdns_mtu=1440)
+                if mode:
+                    data["slowdns_mtu_mode"] = mode
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh)
+                page = html.unescape(op.open(BASE_URL + "/services").read().decode())
+                self.assertIn(f">{shown}</td>", page)
+                self.assertIn(f"dnstt-server turbo-v4 ({shown.split()[0]} MTU,", page)
+                self.assertNotIn("Adaptive EDNS", page)
+        finally:
+            if before is None:
+                os.remove(path)
+            else:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(before)
+
     def test_api_status_ssh_info_and_quick_actions(self):
         import gzip
         import json
