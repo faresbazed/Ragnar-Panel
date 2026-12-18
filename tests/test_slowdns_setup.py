@@ -297,6 +297,9 @@ class SlowDNSSetupTests(unittest.TestCase):
         # Setting a value to its default stores nothing.
         done, saved = run("set", "queue_size=2048", "workers=default", stored={"slowdns_core": {"workers": 8}})
         self.assertEqual((done.returncode, saved), (0, {}))
+        done, saved = run("set", "offload=default", "buffer_max=default",
+                          stored={"slowdns_core": {"offload": "off", "buffer_max": 134217728, "workers": 8}})
+        self.assertEqual((done.returncode, saved), (0, {"slowdns_core": {"workers": 8}}))
         for bad in ("queue_size=127", "queue_size=8193", "queue_size=abc", "workers=0", "workers=1 2",
                     "smux_stream=32", "kcp_window=31", "probe_timeout=99", "probe_step=7",
                     "tcp_fallback=off", "offload=yes", "tcp_conns=15", "tcp_conns=4097", "tcp_write_wait=9", "tcp_write_wait=1001", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",

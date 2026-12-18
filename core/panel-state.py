@@ -219,6 +219,8 @@ def slowdns_core(args):
                 if not sep or key not in SLOWDNS_CORE:
                     raise ValueError(f"unknown SlowDNS core setting: {pair}")
                 saved[key] = core_value(key, value)
+                if saved[key] is None:  # a kernel value back to the server's own
+                    del saved[key]
             custom, _ = core_settings({"slowdns_core": saved})
             new.pop("slowdns_core", None)
             if custom:

@@ -230,6 +230,10 @@ fi
         # "default" restores one value; reset restores them all.
         text = self.render("slowdns", 96, keys="c\n5\ndefault\n\n0\n0\n")
         self.assertNotIn("queue_size", saved())
+        text = self.render("slowdns", 96, keys="c\ng\n3\n\n1\ndefault\n\n0\n0\n")
+        self.assertNotIn("Panel state error", text)
+        self.assertEqual(text.count("APPLIED ARGS=0"), 2)
+        self.assertFalse({"offload", "buffer_max"} & set(saved()))
         text = self.render("slowdns", 96, keys="c\nr\ny\n\n0\n0\n")
         self.assertEqual(text.count("APPLIED ARGS=0"), 1)
         self.assertIsNone(saved())

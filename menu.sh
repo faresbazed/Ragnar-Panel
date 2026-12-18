@@ -887,7 +887,7 @@ slowdns_core_menu() {
                case "$v" in
                    '') ;; 1) slowdns_core_apply "$ns" set offload=on ;;
                    2) slowdns_core_apply "$ns" set offload=off ;;
-                   3) slowdns_core_apply "$ns" set offload=default ;;
+                   3|default) slowdns_core_apply "$ns" set offload=default ;;
                    *) invalid_choice ;;
                esac ;;
             t|T) paragraph "DNS over TCP 53, used by the adaptive and fixed MTU modes. Raise the write wait when clients have a high RTT; a client that stops reading holds a send worker that long." "$DIM"
