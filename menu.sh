@@ -778,7 +778,7 @@ udpcustom_menu() {
 slowdns_build() {
     if [[ ! -x /usr/local/bin/dnstt-server ]]; then
         kv "Build" "Not installed · use 1 or 7" "$Y"
-    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.5" ]]; then
+    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.6" ]]; then
         kv "Build" "Turbo v4 active (${2:-Adaptive} MTU)" "$G"
     elif [[ -f $1/.turbo_kcp_patched ]]; then
         kv "Build" "Turbo (older) · use 7 to upgrade" "$Y"
@@ -804,7 +804,7 @@ slowdns_core_apply() {
 slowdns_core_menu() {
     local ns=$1 mtu_label=$2 tsv v w x live
     local buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session window
-    local probe_timeout probe_retry probe_step tcp custom
+    local probe_timeout probe_retry probe_step tcp_conns tcp_wait custom
     # A kernel value nobody set shows what the server is using now.
     kernel_value() {
         if [[ -n $1 ]]; then printf '%s' "$1"; return; fi
@@ -820,7 +820,7 @@ slowdns_core_menu() {
             custom='?'
         else
             IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session \
-                window probe_timeout probe_retry probe_step tcp custom <<<"$tsv"
+                window probe_timeout probe_retry probe_step tcp_conns tcp_wait custom <<<"$tsv"
         fi
         [[ -z $mtu_label ]] || kv "MTU mode" "$mtu_label"
         section "KERNEL"
@@ -834,7 +834,7 @@ slowdns_core_menu() {
         opt 7 "SMUX buffers" "$smux_stream MB per stream, $smux_session MB per session"
         opt 8 "KCP window" "$window packets"
         opt 9 "Probe logic" "Timeout $probe_timeout ms, retry $probe_retry ms, step $probe_step bytes"
-        opt t "TCP fallback" "$([[ $tcp == off ]] && echo Off || echo 'Auto · adaptive and fixed MTU modes')"
+        opt t "TCP fallback" "$tcp_conns connections, $tcp_wait ms write wait"
         section "DEFAULTS"
         if [[ $custom == 0 ]]; then
             paragraph "Every setting is at its default." "$DIM"
@@ -869,14 +869,10 @@ slowdns_core_menu() {
                read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
                [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
                    "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
-            t|T) echo "  1) Auto  adaptive and fixed MTU modes also answer DNS over TCP 53"
-               echo "  2) Off   answer over UDP only"
-               read -rp "TCP fallback [keep $tcp]: " v
-               case "$v" in
-                   '') ;; 1) slowdns_core_apply "$ns" set tcp_fallback=auto ;;
-                   2) slowdns_core_apply "$ns" set tcp_fallback=off ;;
-                   *) invalid_choice ;;
-               esac ;;
+            t|T) paragraph "DNS over TCP 53, used by the adaptive and fixed MTU modes. Raise the write wait when clients have a high RTT; a client that stops reading holds a send worker that long." "$DIM"
+               read -rp "Connections served at once, 16-4096 [keep $tcp_conns]: " v
+               read -rp "Write wait in ms, 10-1000 [keep $tcp_wait]: " w
+               [[ -z $v$w ]] || slowdns_core_apply "$ns" set "tcp_conns=${v:-$tcp_conns}" "tcp_write_wait=${w:-$tcp_wait}" ;;
             r|R) read -rp "Reset every core setting to its default? [y/N]: " v
                case "$v" in y|Y|yes|YES) slowdns_core_apply "$ns" reset ;; esac ;;
             0) return ;;
@@ -935,7 +931,7 @@ PY
         opt 2 "Run diagnostics" "Check UDP listener and NS delegation"
         opt 3 "Change SSH backend" "OpenSSH :22 or Dropbear :109"
         opt 4 "Set resolver" "Save the client resolver"
-        opt 5 "Set MTU mode" "Now ${mtu_label%% *} · pick another"
+        opt 5 "Set MTU mode (now ${mtu_label%% *})" "Stable, adaptive, fixed or auto"
         opt 6 "Replace server keys" "Generate a new key pair" warn
         opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
         opt c "SlowDNS core settings" "Kernel buffers, queues, KCP, probing"
