@@ -371,6 +371,13 @@ done
 if command -v sshd >/dev/null 2>&1 && sshd -t 2>/dev/null; then
     systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
 fi
+# Kernel values replaced by SlowDNS core settings go back first, so the
+# remaining sysctl files still have the last word.
+if [ -s "$BASE/slowdns/.core_sysctl_saved" ]; then
+    while IFS= read -r line; do
+        [ -n "$line" ] && sysctl -w "${line%% = *}=${line#* = }" >/dev/null 2>&1 || true
+    done < "$BASE/slowdns/.core_sysctl_saved"
+fi
 sysctl --system >/dev/null 2>&1 || true
 restore_failed=0
 for unit in haproxy dropbear vnstat masterdnsvpn netfilter-persistent "${managed_units[@]}"; do

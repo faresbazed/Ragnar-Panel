@@ -21,9 +21,9 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.4\n", target="",
+                  existing=False, fail_insert=False, marker="turbo-v4.5\n", target="",
                   reapply=None, fail_once="", rotate=False, existing_socks_unit=None,
-                  stored_mtu=None):
+                  stored_mtu=None, core=None, core_after=None):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             base = tmp / "ragnar"
@@ -36,6 +36,8 @@ class SlowDNSSetupTests(unittest.TestCase):
             stored = {"ns": stored_nameserver}
             if stored_mtu is not None:
                 stored["slowdns_mtu"] = stored_mtu
+            if core is not None:
+                stored["slowdns_core"] = core
             (base / "settings.json").write_text(json.dumps(stored))
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
@@ -49,7 +51,7 @@ class SlowDNSSetupTests(unittest.TestCase):
                     'case "${0##*/}" in\n'
                     '  systemctl) [[ "$*" != "$FAIL_COMMAND" ]] ;;\n'
                     '  iptables|ip6tables) [[ " $* " != *" -C "* && " $* " != *" -D "* ]] ;;\n'
-                    '  sysctl) echo 33554432 ;;\n'
+                    '  sysctl) [[ "$*" == *udp_mem ]] && printf "1\\t2\\t3\\n" || echo 33554432 ;;\n'
                     'esac\n'
                 )
                 shim.chmod(0o755)
@@ -101,6 +103,13 @@ class SlowDNSSetupTests(unittest.TestCase):
                 env["KEYGEN"] = "yes"
             if reapply is not None:
                 log.write_text("")
+                if core_after is not None:
+                    self.first_unit = unit.read_text()
+                    saved = json.loads((base / "settings.json").read_text())
+                    saved.pop("slowdns_core", None)
+                    if core_after:
+                        saved["slowdns_core"] = core_after
+                    (base / "settings.json").write_text(json.dumps(saved))
                 result = subprocess.run(["bash", str(script), *reapply],
                                         capture_output=True, text=True, env=env)
                 if rotate:
@@ -223,6 +232,85 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("new.example.com", unit)
         self.assertIn("systemctl restart slowdns", commands)
 
+    def test_core_settings_reach_the_kernel_and_the_server(self):
+        # Untouched core settings add nothing: the unit is what it was before.
+        commands, unit, _ = self.run_setup("ns.example.com")
+        self.assertIn(" -mtu 1232 -mtu-mode auto -privkey-file ", unit)
+        self.assertNotIn("sysctl", unit)
+        self.assertFalse([c for c in commands if c.startswith("sysctl -w net.ipv4.udp_mem")])
+
+        core = {"buffer_max": 134217728, "udp_mem": "100000 200000 400000", "backlog": 65536,
+                "udp_buffer_min": 131072, "queue_size": 4096, "workers": 32, "smux_stream": 8,
+                "smux_session": 32, "kcp_window": 4096, "probe_timeout": 2000, "probe_retry": 500,
+                "probe_step": 64, "tcp_fallback": "off"}
+        commands, unit, _ = self.run_setup("ns.example.com", core=core, reapply=[""], core_after={})
+        self.assertIn(" -mtu-mode auto -queue-size 4096 -workers 32 -smux-stream-mb 8 -smux-session-mb 32"
+                      " -kcp-window 4096 -probe-timeout 2000ms -probe-retry 500ms -probe-step 64"
+                      " -tcp-fallback off -privkey-file ", self.first_unit)
+        applied = {"net.core.rmem_max": "134217728", "net.core.wmem_max": "134217728",
+                   "net.ipv4.udp_mem": "100000 200000 400000", "net.core.netdev_max_backlog": "65536",
+                   "net.ipv4.udp_rmem_min": "131072", "net.ipv4.udp_wmem_min": "131072"}
+        for name, value in applied.items():
+            self.assertRegex(self.first_unit, rf'ExecStartPre=-\S*sysctl -w "{name}={value}"\n')
+        # Reset: the unit is the default one again, the kernel gets back the
+        # values the settings replaced, and SlowDNS restarts.
+        self.assertIn(" -mtu 1232 -mtu-mode auto -privkey-file ", unit)
+        self.assertNotIn("sysctl", unit)
+        for name in applied:
+            restored = "1 2 3" if name.endswith("udp_mem") else "33554432"
+            self.assertIn(f"sysctl -w {name}={restored}", commands)
+        self.assertIn("systemctl restart slowdns", commands)
+
+        # Only the changed values are passed; a later change keeps the saved original.
+        commands, unit, _ = self.run_setup("ns.example.com", core={"backlog": 65536}, reapply=[""],
+                                           core_after={"backlog": 100000, "workers": 4})
+        self.assertIn(" -mtu-mode auto -workers 4 -privkey-file ", unit)
+        self.assertIn("sysctl -w net.core.netdev_max_backlog=100000", commands)
+        self.assertEqual(commands.count("sysctl -n net.core.netdev_max_backlog"), 1)  # the floor check only
+
+        # Turning the TCP fallback off takes TCP 53 away from adaptive and fixed.
+        for mode in ("adaptive", "fixed"):
+            _, unit, _ = self.run_setup("ns.example.com", reapply=["", "", "", "", "", mode])
+            self.assertIn("INPUT -p tcp --dport 53", unit)
+            _, unit, _ = self.run_setup("ns.example.com", core={"tcp_fallback": "off"},
+                                        reapply=["", "", "", "", "", mode])
+            self.assertIn(f" -mtu-mode {mode} -tcp-fallback off ", unit)
+            self.assertNotIn("INPUT -p tcp", unit)
+            self.assertIn("-t nat -D PREROUTING ! -d 127.0.0.0/8 -p tcp --dport 53", unit)
+
+    def test_core_settings_are_validated(self):
+        def run(*args, stored=None):
+            with tempfile.TemporaryDirectory() as directory:
+                settings = Path(directory) / "settings.json"
+                settings.write_text(json.dumps(stored or {}))
+                done = subprocess.run(
+                    ["python3", str(ROOT / "core/panel-state.py"), "slowdns-core", *args],
+                    env={**os.environ, "RAGNAR_DIR": directory}, capture_output=True, text=True)
+                return done, json.loads(settings.read_text())
+        done, saved = run("show")
+        self.assertEqual(done.stdout.strip("\n").split("\x1f"),
+                         ["", "", "", "", "2048", "16", "4", "16", "2048", "1000", "1000", "32", "auto", "0"])
+        self.assertEqual(saved, {})
+        # Setting a value to its default stores nothing.
+        done, saved = run("set", "queue_size=2048", "workers=default", stored={"slowdns_core": {"workers": 8}})
+        self.assertEqual((done.returncode, saved), (0, {}))
+        for bad in ("queue_size=127", "queue_size=8193", "queue_size=abc", "workers=0", "workers=1 2",
+                    "smux_stream=32", "kcp_window=31", "probe_timeout=99", "probe_step=7",
+                    "tcp_fallback=on", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
+                    "buffer_max=1024", "backlog=-1", "udp_buffer_min=1", "nonsense=1", "queue_size"):
+            with self.subTest(bad=bad):
+                done, saved = run("set", bad, stored={"ns": "ns.example.com"})
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(saved, {"ns": "ns.example.com"})
+        # A hand-edited file cannot put shell or unit syntax into the service.
+        for stored in ({"udp_mem": "1 2 3; reboot"}, {"workers": "4\nExecStartPre=/bin/true"}, {"other": 1}, []):
+            for action in ("show", "sysctl", "unit"):
+                done, _ = run(action, stored={"slowdns_core": stored})
+                self.assertNotEqual(done.returncode, 0, (stored, action))
+                self.assertEqual(done.stdout, "")
+        done, saved = run("reset", stored={"ns": "n", "slowdns_core": {"udp_mem": "bad"}})
+        self.assertEqual((done.returncode, saved), (0, {"ns": "n"}))
+
     def test_mtu_mode_is_saved_and_applied(self):
         # A profile with no mode moves to auto, and the move is saved.
         _, unit, _ = self.run_setup("ns.example.com")
@@ -296,7 +384,7 @@ class SlowDNSSetupTests(unittest.TestCase):
     def test_patch_module_supports_bamsoftware_and_mygod_layouts(self):
         patch = load_patch_module()
         consts = "package turbotunnel\nconst QueueSize = 128\n"
-        self.assertIn("const QueueSize = 2048", patch.patch_consts(consts))
+        self.assertIn("var QueueSize = 2048", patch.patch_consts(consts))
         rmap = "\t} else {\n\t\t// Not found, create a new one.\n\t\trecord = &remoteRecord{}\n"
         self.assertIn("for len(inner.byAge) >= 1024 {", patch.patch_remotemap(rmap))
 
@@ -411,10 +499,10 @@ func main() {
 """
         patched_bam = patch.patch_main(bam_main)
         for expected in (
-            "smuxConfig.MaxStreamBuffer = 4 * 1024 * 1024",
-            "smuxConfig.MaxReceiveBuffer = 16 * 1024 * 1024",
+            "smuxConfig.MaxStreamBuffer = smuxStreamMB * 1024 * 1024",
+            "smuxConfig.MaxReceiveBuffer = smuxSessionMB * 1024 * 1024",
             "conn.SetNoDelay(1, 10, 2, 1)",
-            "conn.SetWindowSize(2048, 2048)",
+            "conn.SetWindowSize(kcpWindow, kcpWindow)",
             "conn.SetACKNoDelay(true)",
             "conn.SetWriteDelay(false)",
             "\t\tmtu := sessionStart(conn, mtu)\n",
@@ -428,7 +516,7 @@ func main() {
             "func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte, int)",
             "uc.SetReadBuffer(16 * 1024 * 1024)",
             "uc.SetWriteBuffer(16 * 1024 * 1024)",
-            "chs := make([]chan *record, 16)",
+            "chs := make([]chan *record, sendWorkers)",
             "chs[int(clientID[0])%len(chs)] <- &record{resp, addr, clientID, respMaxUDP}:",
             "recvLoop(domain, dnsConn, ttConn, chs)",
             "defer done()",
@@ -453,7 +541,7 @@ func main() {
         )
         patched_mygod = patch.patch_main(mygod_main)
         self.assertIn("recvLoop(domain, dnsConn, ttConn, chs, fallbackMgr)", patched_mygod)
-        self.assertIn("chs := make([]chan *record, 16)", patched_mygod)
+        self.assertIn("chs := make([]chan *record, sendWorkers)", patched_mygod)
         self.assertNotIn("defer done()", patched_mygod)
 
         for source in (patched_bam, patched_mygod):

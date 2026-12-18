@@ -778,13 +778,110 @@ udpcustom_menu() {
 slowdns_build() {
     if [[ ! -x /usr/local/bin/dnstt-server ]]; then
         kv "Build" "Not installed · use 1 or 7" "$Y"
-    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.4" ]]; then
+    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.5" ]]; then
         kv "Build" "Turbo v4 active (Adaptive EDNS)" "$G"
     elif [[ -f $1/.turbo_kcp_patched ]]; then
         kv "Build" "Turbo (older) · use 7 to upgrade" "$Y"
     else
         kv "Build" "Standard · use 7 for Turbo"
     fi
+}
+# Save SlowDNS core settings (key=value ...) or reset them all, then apply.
+slowdns_core_apply() {
+    local ns=$1 err
+    shift
+    if ! err=$(RAGNAR_DIR="$RAGNAR_DIR" python3 "$RAGNAR_DIR/core/panel-state.py" slowdns-core "$@" 2>&1); then
+        paragraph "${err:-Could not save the setting.}" "$R"
+    elif [[ -z $ns ]] || ! systemctl is-enabled --quiet slowdns 2>/dev/null; then
+        # Applying would start a SlowDNS that was stopped and disabled.
+        paragraph "Saved. It takes effect when SlowDNS is started." "$G"
+    else
+        RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" ||
+            echo "SlowDNS could not be restarted with the new settings"
+    fi
+    pause
+}
+slowdns_core_menu() {
+    local ns=$1 tsv v w x live
+    local buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session window
+    local probe_timeout probe_retry probe_step tcp custom
+    # A kernel value nobody set shows what the server is using now.
+    kernel_value() {
+        if [[ -n $1 ]]; then printf '%s' "$1"; return; fi
+        live=$(sysctl -n "$2" 2>/dev/null)
+        live=${live//$'\t'/ }
+        printf '%s (default)' "${live:-unknown}"
+    }
+    while true; do
+        page_header "SlowDNS core settings" "Kernel buffers and DNSTT engine tuning."
+        if ! tsv=$(RAGNAR_DIR="$RAGNAR_DIR" python3 "$RAGNAR_DIR/core/panel-state.py" slowdns-core show 2>&1); then
+            paragraph "${tsv:-Could not read the core settings.}" "$R"
+            paragraph "Reset to defaults to repair them." "$DIM"
+            custom='?'
+        else
+            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session \
+                window probe_timeout probe_retry probe_step tcp custom <<<"$tsv"
+        fi
+        section "KERNEL"
+        opt 1 "rmem_max / wmem_max" "$(kernel_value "$buffer_max" net.core.rmem_max)"
+        opt 2 "udp_mem" "$(kernel_value "$udp_mem" net.ipv4.udp_mem)"
+        opt 3 "netdev_max_backlog" "$(kernel_value "$backlog" net.core.netdev_max_backlog)"
+        opt 4 "udp_rmem_min / wmem_min" "$(kernel_value "$udp_min" net.ipv4.udp_rmem_min)"
+        section "DNSTT ENGINE"
+        opt 5 "QueueSize" "$queue packets"
+        opt 6 "sendLoop workers" "$workers"
+        opt 7 "SMUX buffers" "$smux_stream MB per stream, $smux_session MB per session"
+        opt 8 "KCP window" "$window packets"
+        opt 9 "Probe logic" "Timeout $probe_timeout ms, retry $probe_retry ms, step $probe_step bytes"
+        opt t "TCP fallback" "$([[ $tcp == off ]] && echo Off || echo 'Auto · adaptive and fixed MTU modes')"
+        section "DEFAULTS"
+        if [[ $custom == 0 ]]; then
+            paragraph "Every setting is at its default." "$DIM"
+        else
+            paragraph "Changed from the defaults: $custom." "$Y"
+        fi
+        opt r "Reset to defaults" "Restore every setting on this page" warn
+        opt 0 "Back" "Return to SlowDNS"
+        paragraph "Saving a change restarts SlowDNS and disconnects active clients. Enter keeps a value; 'default' restores it." "$DIM"
+        menu_choice "Select an option:" || return
+        case $MENU_CHOICE in
+            1) read -rp "rmem_max / wmem_max in bytes [keep]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "buffer_max=$v" ;;
+            2) read -rp "udp_mem pages: min pressure max [keep]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "udp_mem=$v" ;;
+            3) read -rp "netdev_max_backlog packets [keep]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "backlog=$v" ;;
+            4) read -rp "udp_rmem_min / wmem_min in bytes [keep]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "udp_buffer_min=$v" ;;
+            5) read -rp "QueueSize, 128-8192 [keep $queue]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "queue_size=$v" ;;
+            6) read -rp "sendLoop workers, 1-256 [keep $workers]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "workers=$v" ;;
+            7) read -rp "SMUX buffer per stream in MB, 1-64 [keep $smux_stream]: " v
+               read -rp "SMUX buffer per session in MB, 1-256 [keep $smux_session]: " w
+               [[ -z $v$w ]] || slowdns_core_apply "$ns" set "smux_stream=${v:-$smux_stream}" "smux_session=${w:-$smux_session}" ;;
+            8) read -rp "KCP window, 32-32768 [keep $window]: " v
+               [[ -z $v ]] || slowdns_core_apply "$ns" set "kcp_window=$v" ;;
+            9) paragraph "Used by the adaptive MTU mode while it searches for the largest response size." "$DIM"
+               read -rp "Longest wait for a probe in ms, 100-10000 [keep $probe_timeout]: " v
+               read -rp "Pause after a failed probe in ms, 100-60000 [keep $probe_retry]: " w
+               read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
+               [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
+                   "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
+            t|T) echo "  1) Auto  adaptive and fixed MTU modes also answer DNS over TCP 53"
+               echo "  2) Off   answer over UDP only"
+               read -rp "TCP fallback [keep $tcp]: " v
+               case "$v" in
+                   '') ;; 1) slowdns_core_apply "$ns" set tcp_fallback=auto ;;
+                   2) slowdns_core_apply "$ns" set tcp_fallback=off ;;
+                   *) invalid_choice ;;
+               esac ;;
+            r|R) read -rp "Reset every core setting to its default? [y/N]: " v
+               case "$v" in y|Y|yes|YES) slowdns_core_apply "$ns" reset ;; esac ;;
+            0) return ;;
+            *) invalid_choice ;;
+        esac
+    done
 }
 slowdns_menu() {
     # SlowDNS is the other panel's implementation, integrated:
@@ -839,6 +936,7 @@ PY
         opt 5 "Set MTU mode" "Stable, adaptive, fixed or auto"
         opt 6 "Replace server keys" "Generate a new key pair" warn
         opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
+        opt c "SlowDNS core settings" "Kernel buffers, queues, KCP, probing"
         section "SERVICE"
         opt 8 "Restart SlowDNS" "Restart with the current settings"
         opt 9 "Stop & disable SlowDNS" "Disable automatic startup" warn
@@ -901,6 +999,7 @@ except Exception:
             6) RAGNAR_SLOWDNS_ROTATE=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" &&
                    echo "New public key: $(cat "$SD/server.pub" 2>/dev/null)"
                pause ;;
+            c|C) slowdns_core_menu "$ns" ;;
             7) RAGNAR_SLOWDNS_REBUILD=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" ||
                    echo "SlowDNS rebuild or setup failed"
                pause ;;

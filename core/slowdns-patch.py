@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4.4"
+TURBO_VERSION = "turbo-v4.5"
 MTU_MODES = Path(__file__).with_name("slowdns-mtu.go")
 
 
@@ -24,7 +24,8 @@ def patch_consts(text):
     return _sub_once(
         text,
         r"const\s+QueueSize\s*=\s*\d+",
-        "const QueueSize = 2048",
+        # A variable, so the server's -queue-size flag can change it.
+        "var QueueSize = 2048",
         "turbotunnel QueueSize",
     )
 
@@ -85,14 +86,15 @@ def _patch_response_for(text):
 
 
 def patch_main(text):
+    # The numbers named below are the defaults of the flags in slowdns-mtu.go.
     # 1. SMUX buffers: 4 MB per-stream, 16 MB total session receive buffer so
     #    one stream cannot starve concurrent multiplexed streams.
     text = _sub_once(
         text,
         r"smuxConfig\.MaxStreamBuffer\s*=\s*[^\n]+",
         (
-            "smuxConfig.MaxStreamBuffer = 4 * 1024 * 1024\n"
-            "\tsmuxConfig.MaxReceiveBuffer = 16 * 1024 * 1024"
+            "smuxConfig.MaxStreamBuffer = smuxStreamMB * 1024 * 1024\n"
+            "\tsmuxConfig.MaxReceiveBuffer = smuxSessionMB * 1024 * 1024"
         ),
         "smux buffers",
     )
@@ -105,7 +107,7 @@ def patch_main(text):
         r"conn\.SetNoDelay\([^)]*\)\s*\n\s*conn\.SetWindowSize\([^)]*\)",
         (
             "conn.SetNoDelay(1, 10, 2, 1)\n"
-            "\t\tconn.SetWindowSize(2048, 2048)\n"
+            "\t\tconn.SetWindowSize(kcpWindow, kcpWindow)\n"
             "\t\tconn.SetACKNoDelay(true)\n"
             "\t\tconn.SetWriteDelay(false)"
         ),
@@ -259,7 +261,7 @@ def patch_main(text):
         text,
         r"ch := make\(chan \*record, \d+\)\n\tdefer close\(ch\)",
         (
-            "chs := make([]chan *record, 16)\n"
+            "chs := make([]chan *record, sendWorkers)\n"
             "\tfor i := range chs {\n"
             "\t\tchs[i] = make(chan *record, 256)\n"
             "\t\tdefer close(chs[i])\n"
