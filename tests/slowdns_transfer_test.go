@@ -542,6 +542,15 @@ func TestCoreSettings(t *testing.T) {
 	if applyCoreSettings() == nil {
 		t.Fatal("a stream buffer larger than the session buffer accepted")
 	}
+	// Without the TCP listener no path starts by asking for a TCP retry.
+	id := turbotunnel.ClientID{9, 9, 9}
+	tcpFallback = "off"
+	if st := lookupPath(id, true); st == nil || st.rescueTC {
+		t.Fatal("TCP rescue chosen with the fallback off")
+	}
+	pathsMu.Lock()
+	delete(paths, id)
+	pathsMu.Unlock()
 	smuxStreamMB, tcpFallback = 4, "on"
 	if applyCoreSettings() == nil {
 		t.Fatal("unknown TCP fallback accepted")

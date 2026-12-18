@@ -210,7 +210,7 @@ func lookupPath(id turbotunnel.ClientID, create bool) *pathState {
 	if st == nil && create && len(paths) < maxSessions {
 		// A TCP retry is what a resolver does anyway when an answer does
 		// not fit, so it is the first rescue to try.
-		st = &pathState{size: minResponseSize, seen: now, advertSince: now, rescueTC: true}
+		st = &pathState{size: minResponseSize, seen: now, advertSince: now, rescueTC: tcpFallback != "off"}
 		if mtuMode == "fixed" {
 			st.size, st.trusted = maxUDPPayload, maxUDPPayload
 		}
