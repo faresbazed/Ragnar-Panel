@@ -195,29 +195,29 @@ fi
                     r"QueueSize\s+2048 packets", r"sendLoop workers\s+16",
                     r"SMUX buffers\s+4 MB per stream, 16 MB per session", r"KCP window\s+2048 packets",
                     r"Probe logic\s+Timeout 1000 ms, retry 1000 ms, step 32 bytes",
-                    r"TCP fallback\s+Auto · adaptive and fixed MTU modes",
+                    r"TCP fallback\s+512 connections, 100 ms write wait",
                     r"Every setting is at its default\.", r"Reset to defaults"):
             self.assertRegex(text, row)
         self.assertNotIn("APPLIED", text)
         self.assertIsNone(saved())
 
         keys = ("c\n1\n134217728\n\n2\n100000  200000 400000\n\n3\n65536\n\n4\n131072\n\n"
-                "5\n4096\n\n6\n32\n\n7\n8\n\n\n8\n4096\n\n9\n\n2000\n\n\nt\n2\n\n0\n0\n")
+                "5\n4096\n\n6\n32\n\n7\n8\n\n\n8\n4096\n\n9\n\n2000\n\n\nt\n1024\n\n\n0\n0\n")
         text = self.render("slowdns", 96, keys=keys)
         self.assertEqual(text.count("APPLIED ARGS=0"), 10)
         self.assertEqual(saved(), {
             "buffer_max": 134217728, "udp_mem": "100000 200000 400000", "backlog": 65536,
             "udp_buffer_min": 131072, "queue_size": 4096, "workers": 32, "smux_stream": 8,
-            "kcp_window": 4096, "probe_retry": 2000, "tcp_fallback": "off"})
+            "kcp_window": 4096, "probe_retry": 2000, "tcp_conns": 1024})
         for row in (r"rmem_max / wmem_max\s+134217728\n", r"udp_mem\s+100000 200000 400000\n",
                     r"SMUX buffers\s+8 MB per stream, 16 MB per session",
                     r"Probe logic\s+Timeout 1000 ms, retry 2000 ms, step 32 bytes",
-                    r"TCP fallback\s+Off", r"Changed from the defaults: 10\."):
+                    r"TCP fallback\s+1024 connections, 100 ms write wait", r"Changed from the defaults: 10\."):
             self.assertRegex(text, row)
 
         # Blank answers and refused values change nothing and do not restart SlowDNS.
         before = saved()
-        text = self.render("slowdns", 96, keys="c\n5\n\n7\n\n\n9\n\n\n\nt\n\nr\n\n"
+        text = self.render("slowdns", 96, keys="c\n5\n\n7\n\n\n9\n\n\n\nt\n\n\nr\n\n"
                                                   "5\n12\n\n7\n64\n\n\n2\n3 2 1\n\n0\n0\n")
         self.assertNotIn("APPLIED", text)
         self.assertIn("SlowDNS queue_size must be between 128 and 8192", text)
