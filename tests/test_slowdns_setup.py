@@ -43,7 +43,7 @@ class SlowDNSSetupTests(unittest.TestCase):
             bin_dir.mkdir()
             log = tmp / "commands.log"
             log.touch()
-            for command in ("iptables", "ip6tables", "ufw", "systemctl", "sysctl"):
+            for command in ("iptables", "ip6tables", "ufw", "systemctl", "sysctl", "ethtool"):
                 shim = bin_dir / command
                 shim.write_text(
                     '#!/usr/bin/env bash\n'
@@ -52,6 +52,8 @@ class SlowDNSSetupTests(unittest.TestCase):
                     '  systemctl) [[ "$*" != "$FAIL_COMMAND" ]] ;;\n'
                     '  iptables|ip6tables) [[ " $* " != *" -C "* && " $* " != *" -D "* ]] ;;\n'
                     '  sysctl) [[ "$*" == *udp_mem ]] && printf "1\\t2\\t3\\n" || echo 33554432 ;;\n'
+                    '  ethtool) [[ "$1" != -k ]] || printf "%s\\n" "generic-receive-offload: on" '
+                    '"generic-segmentation-offload: off" "tcp-segmentation-offload: on";;\n'
                     'esac\n'
                 )
                 shim.chmod(0o755)
@@ -242,7 +244,8 @@ class SlowDNSSetupTests(unittest.TestCase):
         core = {"buffer_max": 134217728, "udp_mem": "100000 200000 400000", "backlog": 65536,
                 "udp_buffer_min": 131072, "queue_size": 4096, "workers": 32, "smux_stream": 8,
                 "smux_session": 32, "kcp_window": 4096, "probe_timeout": 2000, "probe_retry": 500,
-                "probe_step": 64, "tcp_conns": 1024, "tcp_write_wait": 250, "congestion": "bbr"}
+                "probe_step": 64, "tcp_conns": 1024, "tcp_write_wait": 250, "congestion": "bbr",
+                "offload": "on"}
         commands, unit, _ = self.run_setup("ns.example.com", core=core, reapply=[""], core_after={})
         self.assertIn(" -mtu-mode auto -queue-size 4096 -workers 32 -smux-stream-mb 8 -smux-session-mb 32"
                       " -kcp-window 4096 -probe-timeout 2000ms -probe-retry 500ms -probe-step 64"
@@ -253,10 +256,13 @@ class SlowDNSSetupTests(unittest.TestCase):
                    "net.core.default_qdisc": "fq", "net.ipv4.tcp_congestion_control": "bbr"}
         for name, value in applied.items():
             self.assertRegex(self.first_unit, rf'ExecStartPre=-\S*sysctl -w "{name}={value}"\n')
+        self.assertRegex(self.first_unit, r"ExecStartPre=-\S*ethtool -K eth0 gro on gso on tso on\n")
         # Reset: the unit is the default one again, the kernel gets back the
         # values the settings replaced, and SlowDNS restarts.
         self.assertIn(" -mtu 1232 -mtu-mode auto -privkey-file ", unit)
         self.assertNotIn("sysctl", unit)
+        self.assertNotIn("ethtool", unit)
+        self.assertIn("ethtool -K eth0 gro on gso off tso on", commands)
         for name in applied:
             restored = "1 2 3" if name.endswith("udp_mem") else "33554432"
             self.assertIn(f"sysctl -w {name}={restored}", commands)
@@ -287,20 +293,20 @@ class SlowDNSSetupTests(unittest.TestCase):
                 return done, json.loads(settings.read_text())
         done, saved = run("show")
         self.assertEqual(done.stdout.strip("\n").split("\x1f"),
-                         ["", "", "", "", "", "2048", "16", "4", "16", "2048", "1000", "1000", "32",
+                         ["", "", "", "", "", "", "2048", "16", "4", "16", "2048", "1000", "1000", "32",
                           "512", "100", "0"])
         self.assertEqual(saved, {})
         # Setting a value to its default stores nothing.
         done, saved = run("set", "queue_size=2048", "workers=default", stored={"slowdns_core": {"workers": 8}})
         self.assertEqual((done.returncode, saved), (0, {}))
         # A kernel value has no default of its own: "default" clears the override.
-        done, saved = run("set", "congestion=default", "buffer_max=default",
-                          stored={"slowdns_core": {"congestion": "cubic", "buffer_max": 134217728, "workers": 8}})
+        done, saved = run("set", "congestion=default", "offload=default", "buffer_max=default",
+                          stored={"slowdns_core": {"congestion": "cubic", "offload": "off", "buffer_max": 134217728, "workers": 8}})
         self.assertEqual((done.returncode, saved), (0, {"slowdns_core": {"workers": 8}}))
         for bad in ("queue_size=127", "queue_size=8193", "queue_size=abc", "workers=0", "workers=1 2",
                     "smux_stream=32", "kcp_window=31", "probe_timeout=99", "probe_step=7",
                     "tcp_fallback=off", "tcp_conns=15", "tcp_conns=4097", "tcp_write_wait=9", "tcp_write_wait=1001",
-                    "congestion=reno", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
+                    "congestion=reno", "offload=yes", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
                     "buffer_max=1024", "backlog=-1", "udp_buffer_min=1", "nonsense=1", "queue_size"):
             with self.subTest(bad=bad):
                 done, saved = run("set", bad, stored={"ns": "ns.example.com"})

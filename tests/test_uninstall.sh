@@ -52,7 +52,7 @@ case "$cmd:$1" in
 esac
 MOCK
 chmod +x /mock/mock
-for cmd in systemctl sysctl iptables ip6tables iptables-save ip6tables-save netfilter-persistent ufw dpkg pkill userdel groupdel getent; do
+for cmd in systemctl sysctl iptables ip6tables iptables-save ip6tables-save netfilter-persistent ufw ethtool dpkg pkill userdel groupdel getent; do
     ln -s mock "/mock/$cmd"
 done
 run() { /bin/bash /test/uninstall.sh <<< "$1"; }
@@ -147,7 +147,9 @@ reject $'y\nn'
 rm /fail-start
 mkdir -p "$base/slowdns"
 echo 'net.ipv4.udp_mem = 1 2 3' > "$base/slowdns/.core_sysctl_saved"
+echo 'eth0 gro on gso off tso on' > "$base/slowdns/.core_offload_saved"
 run $'y\ny' >/receipt
+grep -Fxq 'ethtool -K eth0 gro on gso off tso on' /calls
 [ "$(grep -n '^sysctl ' /calls | tail -2 | cut -d: -f2- | tr '\n' '|')" = 'sysctl -w net.ipv4.udp_mem=1 2 3|sysctl --system|' ]
 grep -Fq '05 / REMOVAL RECEIPT' /receipt
 grep -Eq 'COMPLETE +Ragnar Panel removed' /receipt

@@ -24,6 +24,7 @@ SLOWDNS_CORE = {
     "backlog": (None, 100, 10000000),           # net.core.netdev_max_backlog
     "udp_buffer_min": (None, 4096, 16777216),   # net.ipv4.udp_rmem_min / udp_wmem_min
     "congestion": (None, "bbr", "cubic"),       # net.ipv4.tcp_congestion_control
+    "offload": (None, "on", "off"),             # GRO, GSO and TSO on the main interface
     "queue_size": (2048, 128, 8192),             # per client, for up to 1024 clients
     "workers": (16, 1, 256),
     "smux_stream": (4, 1, 64),                  # MB per stream
@@ -35,7 +36,7 @@ SLOWDNS_CORE = {
     "tcp_conns": (512, 16, 4096),               # DNS-over-TCP fallback connections
     "tcp_write_wait": (100, 10, 1000),          # ms; a stalled peer holds a send worker this long
 }
-SLOWDNS_CORE_CHOICES = ("congestion",)
+SLOWDNS_CORE_CHOICES = ("congestion", "offload")
 SLOWDNS_CORE_SYSCTL = (("buffer_max", ("net.core.rmem_max", "net.core.wmem_max")),
                        ("udp_mem", ("net.ipv4.udp_mem",)),
                        ("backlog", ("net.core.netdev_max_backlog",)),
@@ -239,6 +240,8 @@ def slowdns_core(args):
             print("net.core.default_qdisc = fq")
         if "congestion" in custom:
             print(f"net.ipv4.tcp_congestion_control = {custom['congestion']}")
+    elif action == "offload":
+        print(custom.get("offload", ""))
     elif action == "unit":
         # TCP fallback is only useful to the modes that can outgrow a query.
         mode = args[0] if args else old.get("slowdns_mtu_mode") or "auto"

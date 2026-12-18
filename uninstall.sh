@@ -378,6 +378,10 @@ if [ -s "$BASE/slowdns/.core_sysctl_saved" ]; then
         [ -n "$line" ] && sysctl -w "${line%% = *}=${line#* = }" >/dev/null 2>&1 || true
     done < "$BASE/slowdns/.core_sysctl_saved"
 fi
+if [ -s "$BASE/slowdns/.core_offload_saved" ] && command -v ethtool >/dev/null 2>&1; then
+    read -r -a was < "$BASE/slowdns/.core_offload_saved"
+    ethtool -K "${was[@]}" >/dev/null 2>&1 || true
+fi
 sysctl --system >/dev/null 2>&1 || true
 restore_failed=0
 for unit in haproxy dropbear vnstat masterdnsvpn netfilter-persistent "${managed_units[@]}"; do
