@@ -198,7 +198,7 @@ def core_settings(settings):
             continue
         if key not in SLOWDNS_CORE:
             raise ValueError(f"unknown SlowDNS core setting: {key}")
-        value = core_value(key, str(value))
+        value = core_value(key, "" if value is None else str(value))
         if value != SLOWDNS_CORE[key][0]:
             custom[key] = value
     values = {key: custom.get(key, spec[0]) for key, spec in SLOWDNS_CORE.items()}
