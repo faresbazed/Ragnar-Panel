@@ -778,7 +778,7 @@ udpcustom_menu() {
 slowdns_build() {
     if [[ ! -x /usr/local/bin/dnstt-server ]]; then
         kv "Build" "Not installed · use 1 or 7" "$Y"
-    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.5" ]]; then
+    elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.6" ]]; then
         kv "Build" "Turbo v4 active (Adaptive EDNS)" "$G"
     elif [[ -f $1/.turbo_kcp_patched ]]; then
         kv "Build" "Turbo (older) · use 7 to upgrade" "$Y"
@@ -832,7 +832,7 @@ slowdns_core_menu() {
         opt 6 "sendLoop workers" "$workers"
         opt 7 "SMUX buffers" "$smux_stream MB per stream, $smux_session MB per session"
         opt 8 "KCP window" "$window packets"
-        opt 9 "Probe logic" "Timeout $probe_timeout ms, retry $probe_retry ms, step $probe_step bytes"
+        opt 9 "Probe logic" "Timeout $probe_timeout ms, retry $probe_retry ms + backoff, step $probe_step bytes"
         opt t "TCP fallback" "$([[ $tcp == off ]] && echo Off || echo 'Auto · adaptive and fixed MTU modes')"
         section "DEFAULTS"
         if [[ $custom == 0 ]]; then
@@ -864,7 +864,7 @@ slowdns_core_menu() {
                [[ -z $v ]] || slowdns_core_apply "$ns" set "kcp_window=$v" ;;
             9) paragraph "Used by the adaptive MTU mode while it searches for the largest response size." "$DIM"
                read -rp "Longest wait for a probe in ms, 100-10000 [keep $probe_timeout]: " v
-               read -rp "Pause after a failed probe in ms, 100-60000 [keep $probe_retry]: " w
+               read -rp "Pause after a failed probe in ms, doubled per failure with jitter, 100-60000 [keep $probe_retry]: " w
                read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
                [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
                    "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
