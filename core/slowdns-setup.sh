@@ -153,7 +153,7 @@ fi
 ETHTOOL_BIN=$(command -v ethtool || echo /usr/sbin/ethtool)
 OFFLOAD_SAVED="$SD_DIR/.core_offload_saved"
 core_offload=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-core offload) || exit 1
-OFFLOAD_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
+OFFLOAD_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
 [[ $OFFLOAD_IFACE =~ ^[A-Za-z0-9_.@-]+$ ]] || OFFLOAD_IFACE=
 if [ -n "$NS" ] && [ -z "$core_offload" ] && [ -s "$OFFLOAD_SAVED" ]; then
     read -r -a was < "$OFFLOAD_SAVED"
