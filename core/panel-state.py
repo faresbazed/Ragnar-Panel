@@ -32,7 +32,8 @@ SLOWDNS_CORE = {
     "probe_timeout": (1000, 100, 10000),        # ms, adaptive MTU mode
     "probe_retry": (1000, 100, 60000),          # ms
     "probe_step": (32, 8, 512),                 # bytes
-    "tcp_fallback": ("auto", None, None),       # auto or off
+    "tcp_conns": (512, 16, 4096),               # DNS-over-TCP fallback connections
+    "tcp_write_wait": (100, 10, 1000),          # ms; a stalled peer holds a send worker this long
 }
 SLOWDNS_CORE_CHOICES = ("offload",)
 SLOWDNS_CORE_SYSCTL = (("buffer_max", ("net.core.rmem_max", "net.core.wmem_max")),
@@ -43,7 +44,7 @@ SLOWDNS_CORE_FLAGS = (("queue_size", "-queue-size", ""), ("workers", "-workers",
                       ("smux_stream", "-smux-stream-mb", ""), ("smux_session", "-smux-session-mb", ""),
                       ("kcp_window", "-kcp-window", ""), ("probe_timeout", "-probe-timeout", "ms"),
                       ("probe_retry", "-probe-retry", "ms"), ("probe_step", "-probe-step", ""),
-                      ("tcp_fallback", "-tcp-fallback", ""))
+                      ("tcp_conns", "-tcp-conns", ""), ("tcp_write_wait", "-tcp-write-wait", "ms"))
 
 
 def read_object(path):
@@ -170,10 +171,6 @@ def core_value(key, text):
         if text.lower() not in (low, high):
             raise ValueError(f"SlowDNS {key} must be {low} or {high}")
         return text.lower()
-    if key == "tcp_fallback":
-        if text.lower() not in ("auto", "off"):
-            raise ValueError("SlowDNS TCP fallback must be auto or off")
-        return text.lower()
     try:
         numbers = [int(part) for part in text.split(" ")]
     except ValueError:
@@ -197,6 +194,8 @@ def core_settings(settings):
         raise ValueError(f"expected an object for slowdns_core in {SETTINGS}")
     custom = {}
     for key, value in saved.items():
+        if key == "tcp_fallback":  # the on/off switch of an earlier version
+            continue
         if key not in SLOWDNS_CORE:
             raise ValueError(f"unknown SlowDNS core setting: {key}")
         value = core_value(key, str(value))
@@ -241,7 +240,7 @@ def slowdns_core(args):
     elif action == "unit":
         # TCP fallback is only useful to the modes that can outgrow a query.
         mode = args[0] if args else old.get("slowdns_mtu_mode") or "auto"
-        tcp = values["tcp_fallback"] == "auto" and mode in ("adaptive", "fixed")
+        tcp = mode in ("adaptive", "fixed")
         flags = [f"{flag} {custom[key]}{unit}" for key, flag, unit in SLOWDNS_CORE_FLAGS if key in custom]
         print(" ".join(flags) + "\x1f" + ("yes" if tcp else "no"))
     else:
