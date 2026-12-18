@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-TURBO_VERSION = "turbo-v4.6"
+TURBO_VERSION = "turbo-v4.7"
 MTU_MODES = Path(__file__).with_name("slowdns-mtu.go")
 
 

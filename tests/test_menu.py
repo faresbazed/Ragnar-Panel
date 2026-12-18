@@ -202,7 +202,7 @@ fi
                     r"netdev_max_backlog\s+unknown \(default\)", r"udp_rmem_min / wmem_min\s+unknown \(default\)",
                     r"QueueSize\s+2048 packets", r"sendLoop workers\s+16",
                     r"SMUX buffers\s+4 MB per stream, 16 MB per session", r"KCP window\s+2048 packets",
-                    r"Probe logic\s+Timeout 1000 ms, retry 1000 ms, step 32 bytes",
+                    r"Probe logic\s+Timeout 1000 ms, retry 1000 ms \+ backoff, step 32 bytes",
                     r"TCP fallback\s+512 connections, 100 ms write wait",
                     r"TCP congestion control\s+unknown \(default\)",
                     r"Every setting is at its default\.", r"Reset to defaults"):
@@ -220,7 +220,7 @@ fi
             "kcp_window": 4096, "probe_retry": 2000, "tcp_conns": 1024, "congestion": "bbr"})
         for row in (r"rmem_max / wmem_max\s+134217728\n", r"udp_mem\s+100000 200000 400000\n",
                     r"SMUX buffers\s+8 MB per stream, 16 MB per session",
-                    r"Probe logic\s+Timeout 1000 ms, retry 2000 ms, step 32 bytes",
+                    r"Probe logic\s+Timeout 1000 ms, retry 2000 ms \+ backoff, step 32 bytes",
                     r"TCP fallback\s+1024 connections, 100 ms write wait",
                     r"TCP congestion control\s+bbr\n", r"Changed from the defaults: 11\."):
             self.assertRegex(text, row)

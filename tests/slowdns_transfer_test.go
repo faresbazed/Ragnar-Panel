@@ -570,3 +570,40 @@ func TestCoreSettings(t *testing.T) {
 	}
 	tcpWriteWait = 100 * time.Millisecond
 }
+
+// Failed probes wait longer each time, never less than -probe-retry and never
+// all for the same time; an answered probe starts over.
+func TestProbeBackoff(t *testing.T) {
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+	for i, d := range want {
+		if got := probePause(i + 1); got != d {
+			t.Fatalf("pause after %d failures is %v, want %v", i+1, got, d)
+		}
+	}
+	if got := probePause(40); got != probeRetryMax {
+		t.Fatalf("pause is capped at %v", got)
+	}
+	seen := map[time.Duration]bool{}
+	for i := 0; i < 200; i++ {
+		d := jitter(time.Second)
+		if d < time.Second || d > 1500*time.Millisecond {
+			t.Fatalf("jitter gave %v", d)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 100 {
+		t.Fatalf("only %d different pauses in 200", len(seen))
+	}
+	now := time.Now()
+	st := &pathState{size: minResponseSize}
+	for i := 1; i <= 3; i++ {
+		st.probeSize = 1232
+		st.probeFailed(turbotunnel.ClientID{}, now)
+		if lo := probePause(i); st.nextProbe.Before(now.Add(lo)) || st.nextProbe.After(now.Add(lo+lo/2)) {
+			t.Fatalf("probe %d is retried after %v", i, st.nextProbe.Sub(now))
+		}
+	}
+	if st.failBackoff != 4*failBackoffMin || st.failUntil.Before(now.Add(st.failBackoff)) {
+		t.Fatalf("the failed size is retried after %v", st.failUntil.Sub(now))
+	}
+}
