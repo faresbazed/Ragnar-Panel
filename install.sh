@@ -138,7 +138,7 @@ fi
 NEED_APT=1
 if [ "$IS_UPDATE" = 1 ]; then
     NEED_APT=0
-    for req_bin in curl wget tar jq python3 haproxy dropbear vnstat iptables socat openssl; do
+    for req_bin in curl wget tar jq python3 haproxy dropbear vnstat iptables socat openssl ethtool; do
         if ! command -v "$req_bin" >/dev/null 2>&1; then
             NEED_APT=1
             break
