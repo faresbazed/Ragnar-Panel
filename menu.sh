@@ -804,7 +804,7 @@ slowdns_core_apply() {
 slowdns_core_menu() {
     local ns=$1 mtu_label=$2 tsv v w x live
     local buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session window
-    local probe_timeout probe_retry probe_step tcp_conns tcp_wait custom
+    local probe_timeout probe_retry probe_step tcp_conns tcp_wait congestion custom
     # A kernel value nobody set shows what the server is using now.
     kernel_value() {
         if [[ -n $1 ]]; then printf '%s' "$1"; return; fi
@@ -819,8 +819,8 @@ slowdns_core_menu() {
             paragraph "Reset to defaults to repair them." "$DIM"
             custom='?'
         else
-            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session \
-                window probe_timeout probe_retry probe_step tcp_conns tcp_wait custom <<<"$tsv"
+            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min congestion queue workers smux_stream \
+                smux_session window probe_timeout probe_retry probe_step tcp_conns tcp_wait custom <<<"$tsv"
         fi
         [[ -z $mtu_label ]] || kv "MTU mode" "$mtu_label"
         section "KERNEL"
@@ -828,6 +828,7 @@ slowdns_core_menu() {
         opt 2 "udp_mem" "$(kernel_value "$udp_mem" net.ipv4.udp_mem)"
         opt 3 "netdev_max_backlog" "$(kernel_value "$backlog" net.core.netdev_max_backlog)"
         opt 4 "udp_rmem_min / wmem_min" "$(kernel_value "$udp_min" net.ipv4.udp_rmem_min)"
+        opt c "TCP congestion control" "$(kernel_value "$congestion" net.ipv4.tcp_congestion_control)"
         section "DNSTT ENGINE"
         opt 5 "QueueSize" "$queue packets"
         opt 6 "sendLoop workers" "$workers"
@@ -869,6 +870,16 @@ slowdns_core_menu() {
                read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
                [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
                    "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
+            c|C) echo "  1) BBR      with the fq queue discipline"
+               echo "  2) CUBIC"
+               echo "  3) Default  leave it to the server"
+               read -rp "TCP congestion control [keep]: " v
+               case "$v" in
+                   '') ;; 1) slowdns_core_apply "$ns" set congestion=bbr ;;
+                   2) slowdns_core_apply "$ns" set congestion=cubic ;;
+                   3) slowdns_core_apply "$ns" set congestion=default ;;
+                   *) invalid_choice ;;
+               esac ;;
             t|T) paragraph "DNS over TCP 53, used by the adaptive and fixed MTU modes. Raise the write wait when clients have a high RTT; a client that stops reading holds a send worker that long." "$DIM"
                read -rp "Connections served at once, 16-4096 [keep $tcp_conns]: " v
                read -rp "Write wait in ms, 10-1000 [keep $tcp_wait]: " w
@@ -934,7 +945,7 @@ PY
         opt 5 "Set MTU mode (now ${mtu_label%% *})" "Stable, adaptive, fixed or auto"
         opt 6 "Replace server keys" "Generate a new key pair" warn
         opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
-        opt c "SlowDNS core settings" "Kernel buffers, queues, KCP, probing"
+        opt c "SlowDNS core settings" "Kernel, BBR, queues, KCP, probing"
         section "SERVICE"
         opt 8 "Restart SlowDNS" "Restart with the current settings"
         opt 9 "Stop & disable SlowDNS" "Disable automatic startup" warn
