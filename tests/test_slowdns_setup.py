@@ -21,7 +21,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.5\n", target="",
+                  existing=False, fail_insert=False, marker="turbo-v4.6\n", target="",
                   reapply=None, fail_once="", rotate=False, existing_socks_unit=None,
                   stored_mtu=None, core=None, core_after=None):
         with tempfile.TemporaryDirectory() as directory:
@@ -242,11 +242,11 @@ class SlowDNSSetupTests(unittest.TestCase):
         core = {"buffer_max": 134217728, "udp_mem": "100000 200000 400000", "backlog": 65536,
                 "udp_buffer_min": 131072, "queue_size": 4096, "workers": 32, "smux_stream": 8,
                 "smux_session": 32, "kcp_window": 4096, "probe_timeout": 2000, "probe_retry": 500,
-                "probe_step": 64, "tcp_fallback": "off", "congestion": "bbr"}
+                "probe_step": 64, "tcp_conns": 1024, "tcp_write_wait": 250, "congestion": "bbr"}
         commands, unit, _ = self.run_setup("ns.example.com", core=core, reapply=[""], core_after={})
         self.assertIn(" -mtu-mode auto -queue-size 4096 -workers 32 -smux-stream-mb 8 -smux-session-mb 32"
                       " -kcp-window 4096 -probe-timeout 2000ms -probe-retry 500ms -probe-step 64"
-                      " -tcp-fallback off -privkey-file ", self.first_unit)
+                      " -tcp-conns 1024 -tcp-write-wait 250ms -privkey-file ", self.first_unit)
         applied = {"net.core.rmem_max": "134217728", "net.core.wmem_max": "134217728",
                    "net.ipv4.udp_mem": "100000 200000 400000", "net.core.netdev_max_backlog": "65536",
                    "net.ipv4.udp_rmem_min": "131072", "net.ipv4.udp_wmem_min": "131072",
@@ -269,15 +269,12 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertIn("sysctl -w net.core.netdev_max_backlog=100000", commands)
         self.assertEqual(commands.count("sysctl -n net.core.netdev_max_backlog"), 1)  # the floor check only
 
-        # Turning the TCP fallback off takes TCP 53 away from adaptive and fixed.
+        # Adaptive and fixed always keep TCP 53; the earlier on/off switch is ignored.
         for mode in ("adaptive", "fixed"):
-            _, unit, _ = self.run_setup("ns.example.com", reapply=["", "", "", "", "", mode])
-            self.assertIn("INPUT -p tcp --dport 53", unit)
             _, unit, _ = self.run_setup("ns.example.com", core={"tcp_fallback": "off"},
                                         reapply=["", "", "", "", "", mode])
-            self.assertIn(f" -mtu-mode {mode} -tcp-fallback off ", unit)
-            self.assertNotIn("INPUT -p tcp", unit)
-            self.assertIn("-t nat -D PREROUTING ! -d 127.0.0.0/8 -p tcp --dport 53", unit)
+            self.assertIn(f" -mtu-mode {mode} -privkey-file ", unit)
+            self.assertIn("INPUT -p tcp --dport 53", unit)
 
     def test_core_settings_are_validated(self):
         def run(*args, stored=None):
@@ -290,14 +287,16 @@ class SlowDNSSetupTests(unittest.TestCase):
                 return done, json.loads(settings.read_text())
         done, saved = run("show")
         self.assertEqual(done.stdout.strip("\n").split("\x1f"),
-                         ["", "", "", "", "", "2048", "16", "4", "16", "2048", "1000", "1000", "32", "auto", "0"])
+                         ["", "", "", "", "", "2048", "16", "4", "16", "2048", "1000", "1000", "32",
+                          "512", "100", "0"])
         self.assertEqual(saved, {})
         # Setting a value to its default stores nothing.
         done, saved = run("set", "queue_size=2048", "workers=default", stored={"slowdns_core": {"workers": 8}})
         self.assertEqual((done.returncode, saved), (0, {}))
         for bad in ("queue_size=127", "queue_size=8193", "queue_size=abc", "workers=0", "workers=1 2",
                     "smux_stream=32", "kcp_window=31", "probe_timeout=99", "probe_step=7",
-                    "tcp_fallback=on", "congestion=reno", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
+                    "tcp_fallback=off", "tcp_conns=15", "tcp_conns=4097", "tcp_write_wait=9", "tcp_write_wait=1001",
+                    "congestion=reno", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
                     "buffer_max=1024", "backlog=-1", "udp_buffer_min=1", "nonsense=1", "queue_size"):
             with self.subTest(bad=bad):
                 done, saved = run("set", bad, stored={"ns": "ns.example.com"})
