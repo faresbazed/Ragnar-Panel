@@ -792,7 +792,8 @@ slowdns_core_apply() {
     shift
     if ! err=$(RAGNAR_DIR="$RAGNAR_DIR" python3 "$RAGNAR_DIR/core/panel-state.py" slowdns-core "$@" 2>&1); then
         paragraph "${err:-Could not save the setting.}" "$R"
-    elif [[ -z $ns ]]; then
+    elif [[ -z $ns ]] || ! systemctl is-enabled --quiet slowdns 2>/dev/null; then
+        # Applying would start a SlowDNS that was stopped and disabled.
         paragraph "Saved. It takes effect when SlowDNS is started." "$G"
     else
         RAGNAR_DIR="$RAGNAR_DIR" bash "$RAGNAR_DIR/core/slowdns-setup.sh" ||

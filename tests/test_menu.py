@@ -33,6 +33,7 @@ read_host_stats() {
     now='12:40 UTC'; cpu=24.8%; ram='1.5 / 4 GiB (38%)'; disk='18 / 80 GiB (23%)';
 }
 systemctl() {
+    [[ $1 == is-enabled ]] && { [[ ! -e $RAGNAR_DIR/disabled ]]; return; }
     [[ $1 == is-active ]] || return 1; shift
     [[ $1 == --quiet ]] && { [[ $2 != cloudflared && $2 != zivpn ]]; return; }
     local unit
@@ -231,6 +232,14 @@ fi
         self.assertEqual(text.count("APPLIED ARGS=0"), 1)
         self.assertIsNone(saved())
         self.assertRegex(text, r"Every setting is at its default\.")
+
+        # A stopped and disabled SlowDNS is not started by a change.
+        (self.base / "disabled").touch()
+        text = self.render("slowdns", 96, keys="c\n6\n4\n\n0\n0\n")
+        self.assertNotIn("APPLIED", text)
+        self.assertIn("It takes effect when SlowDNS is started.", text)
+        self.assertEqual(saved(), {"workers": 4})
+        (self.base / "disabled").unlink()
 
         # Without a nameserver there is nothing to restart yet.
         (self.base / "settings.json").write_text("{}")
