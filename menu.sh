@@ -852,7 +852,7 @@ slowdns_core_menu() {
                [[ -z $v ]] || slowdns_core_apply "$ns" set "backlog=$v" ;;
             4) read -rp "udp_rmem_min / wmem_min in bytes [keep]: " v
                [[ -z $v ]] || slowdns_core_apply "$ns" set "udp_buffer_min=$v" ;;
-            5) read -rp "QueueSize, 128-65536 [keep $queue]: " v
+            5) read -rp "QueueSize, 128-8192 [keep $queue]: " v
                [[ -z $v ]] || slowdns_core_apply "$ns" set "queue_size=$v" ;;
             6) read -rp "sendLoop workers, 1-256 [keep $workers]: " v
                [[ -z $v ]] || slowdns_core_apply "$ns" set "workers=$v" ;;

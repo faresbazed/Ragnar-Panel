@@ -23,7 +23,7 @@ SLOWDNS_CORE = {
     "udp_mem": (None, 1, 2147483647),           # net.ipv4.udp_mem, three page counts
     "backlog": (None, 100, 10000000),           # net.core.netdev_max_backlog
     "udp_buffer_min": (None, 4096, 16777216),   # net.ipv4.udp_rmem_min / udp_wmem_min
-    "queue_size": (2048, 128, 65536),
+    "queue_size": (2048, 128, 8192),             # per client, for up to 1024 clients
     "workers": (16, 1, 256),
     "smux_stream": (4, 1, 64),                  # MB per stream
     "smux_session": (16, 1, 256),               # MB per session

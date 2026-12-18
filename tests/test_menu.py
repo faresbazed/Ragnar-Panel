@@ -219,7 +219,7 @@ fi
         text = self.render("slowdns", 96, keys="c\n5\n\n7\n\n\n9\n\n\n\nt\n\nr\n\n"
                                                   "5\n12\n\n7\n64\n\n\n2\n3 2 1\n\n0\n0\n")
         self.assertNotIn("APPLIED", text)
-        self.assertIn("SlowDNS queue_size must be between 128 and 65536", text)
+        self.assertIn("SlowDNS queue_size must be between 128 and 8192", text)
         self.assertIn("SlowDNS smux_stream cannot be larger than smux_session", text)
         self.assertIn("three rising page counts", text)
         self.assertEqual(saved(), before)

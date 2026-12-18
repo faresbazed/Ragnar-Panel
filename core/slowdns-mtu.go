@@ -108,7 +108,7 @@ func applyCoreSettings() error {
 		name          string
 		value, lo, hi int
 	}{
-		{"-queue-size", queueSize, 1, 1 << 20},
+		{"-queue-size", queueSize, 1, 8192}, // allocated per client before it is authenticated
 		{"-workers", sendWorkers, 1, 256},
 		{"-smux-stream-mb", smuxStreamMB, 1, smuxSessionMB},
 		{"-smux-session-mb", smuxSessionMB, 1, 1024},
