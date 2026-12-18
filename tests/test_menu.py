@@ -43,7 +43,7 @@ systemctl() {
 }
 ss() { :; }
 dnstm() { :; }
-slowdns_build() { kv Build 'Turbo patch active' "$G"; }
+slowdns_build() { kv Build "Turbo patch active ($2 MTU)" "$G"; }
 """
 SETTINGS = {"ns": "ns.example.test", "slowdns_target": 109, "slowdns_mtu": 1232,
             "slowdns_pubkey": "0123456789abcdef" * 4, "slowdns_resolver": "192.0.2.53"}
@@ -177,7 +177,15 @@ fi
                               ('"stable"', "Stable · 512-byte packets"), ('"fixed"', "Fixed · 1400"),
                               ('"bogus"', "Unknown mode: bogus")):
             (self.base / "settings.json").write_text('{"slowdns_mtu":1400,"slowdns_mtu_mode":%s}' % stored)
-            self.assertRegex(self.render("slowdns", 80, keys="0\n"), r"MTU\s+" + shown)
+            text = self.render("slowdns", 80, keys="c\n0\n0\n")
+            self.assertRegex(text, r"MTU\s+" + shown)
+            # The build line, the mode entry and the core settings name it too.
+            name = shown.split()[0]
+            self.assertRegex(text, r"Build\s+Turbo patch active \(%s MTU\)" % name)
+            self.assertIn("Set MTU mode (now %s)" % name, text)
+            # Phone-width screens drop option descriptions, so the label carries it.
+            self.assertIn("Set MTU mode (now %s)" % name, self.render("slowdns", 45, keys="0\n"))
+            self.assertRegex(text, r"MTU mode\s+" + shown)
         (self.base / "settings.json").write_text('{"slowdns_mtu":1400}')
         self.assertRegex(self.render("slowdns", 80, keys="0\n"), r"MTU\s+Auto · per client, 512 up to 1400")
 
