@@ -154,7 +154,7 @@ if [ "$NEED_APT" = 1 ]; then
     apt-get -o DPkg::Lock::Timeout=60 update || [ "$IS_UPDATE" = 1 ] || die "apt package-index update failed; check network/repository configuration and re-run install.sh"
     apt-get -o DPkg::Lock::Timeout=60 install -y curl wget unzip tar jq python3 haproxy dropbear \
         openssh-server vnstat iptables iptables-persistent socat openssl cron \
-        certbot iproute2 net-tools procps ca-certificates gnupg \
+        certbot iproute2 ethtool net-tools procps ca-certificates gnupg \
         || [ "$IS_UPDATE" = 1 ] || die "Package installation failed - fix apt (try: sudo dpkg --configure -a) and re-run install.sh"
 fi
 

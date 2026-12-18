@@ -804,12 +804,23 @@ slowdns_core_apply() {
 slowdns_core_menu() {
     local ns=$1 tsv v w x live
     local buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session window
-    local probe_timeout probe_retry probe_step tcp custom
+    local probe_timeout probe_retry probe_step tcp offload custom
     # A kernel value nobody set shows what the server is using now.
     kernel_value() {
         if [[ -n $1 ]]; then printf '%s' "$1"; return; fi
         live=$(sysctl -n "$2" 2>/dev/null)
         live=${live//$'\t'/ }
+        printf '%s (default)' "${live:-unknown}"
+    }
+    # GRO, GSO and TSO as the main interface has them now.
+    offload_value() {
+        if [[ -n $1 ]]; then printf '%s' "${1^}"; return; fi
+        live=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
+        live=$([[ -n $live ]] && ethtool -k "$live" 2>/dev/null | awk '
+            $1 == "generic-receive-offload:" {g = "GRO " $2}
+            $1 == "generic-segmentation-offload:" {s = ", GSO " $2}
+            $1 == "tcp-segmentation-offload:" {t = ", TSO " $2}
+            END {printf "%s%s%s", g, s, t}')
         printf '%s (default)' "${live:-unknown}"
     }
     while true; do
@@ -819,14 +830,15 @@ slowdns_core_menu() {
             paragraph "Reset to defaults to repair them." "$DIM"
             custom='?'
         else
-            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session \
-                window probe_timeout probe_retry probe_step tcp custom <<<"$tsv"
+            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min offload queue workers smux_stream \
+                smux_session window probe_timeout probe_retry probe_step tcp custom <<<"$tsv"
         fi
         section "KERNEL"
         opt 1 "rmem_max / wmem_max" "$(kernel_value "$buffer_max" net.core.rmem_max)"
         opt 2 "udp_mem" "$(kernel_value "$udp_mem" net.ipv4.udp_mem)"
         opt 3 "netdev_max_backlog" "$(kernel_value "$backlog" net.core.netdev_max_backlog)"
         opt 4 "udp_rmem_min / wmem_min" "$(kernel_value "$udp_min" net.ipv4.udp_rmem_min)"
+        opt g "GRO / GSO / TSO" "$(offload_value "$offload")"
         section "DNSTT ENGINE"
         opt 5 "QueueSize" "$queue packets"
         opt 6 "sendLoop workers" "$workers"
@@ -868,6 +880,16 @@ slowdns_core_menu() {
                read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
                [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
                    "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
+            g|G) echo "  1) On       ethtool -K <main interface> gro on gso on tso on"
+               echo "  2) Off"
+               echo "  3) Default  leave it to the server"
+               read -rp "GRO / GSO / TSO [keep]: " v
+               case "$v" in
+                   '') ;; 1) slowdns_core_apply "$ns" set offload=on ;;
+                   2) slowdns_core_apply "$ns" set offload=off ;;
+                   3) slowdns_core_apply "$ns" set offload=default ;;
+                   *) invalid_choice ;;
+               esac ;;
             t|T) echo "  1) Auto  adaptive and fixed MTU modes also answer DNS over TCP 53"
                echo "  2) Off   answer over UDP only"
                read -rp "TCP fallback [keep $tcp]: " v
@@ -936,7 +958,7 @@ PY
         opt 5 "Set MTU mode" "Stable, adaptive, fixed or auto"
         opt 6 "Replace server keys" "Generate a new key pair" warn
         opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
-        opt c "SlowDNS core settings" "Kernel buffers, queues, KCP, probing"
+        opt c "SlowDNS core settings" "Kernel, offload, queues, KCP, probing"
         section "SERVICE"
         opt 8 "Restart SlowDNS" "Restart with the current settings"
         opt 9 "Stop & disable SlowDNS" "Disable automatic startup" warn

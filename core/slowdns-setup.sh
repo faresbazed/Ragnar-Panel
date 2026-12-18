@@ -149,6 +149,32 @@ if [ -n "$NS" ]; then
         rm -f "$CORE_SAVED"
     fi
 fi
+# GRO, GSO and TSO on the main interface, with what they were kept the same way.
+ETHTOOL_BIN=$(command -v ethtool || echo /usr/sbin/ethtool)
+OFFLOAD_SAVED="$SD_DIR/.core_offload_saved"
+core_offload=$(RAGNAR_DIR="$BASE" python3 "$state_helper" slowdns-core offload) || exit 1
+OFFLOAD_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
+[[ $OFFLOAD_IFACE =~ ^[A-Za-z0-9_.@-]+$ ]] || OFFLOAD_IFACE=
+if [ -n "$NS" ] && [ -z "$core_offload" ] && [ -s "$OFFLOAD_SAVED" ]; then
+    read -r -a was < "$OFFLOAD_SAVED"
+    "$ETHTOOL_BIN" -K "${was[@]}" >/dev/null 2>&1 || true
+    rm -f "$OFFLOAD_SAVED"
+elif [ -n "$NS" ] && [ -n "$core_offload" ]; then
+    if [ -z "$OFFLOAD_IFACE" ] || ! [ -x "$ETHTOOL_BIN" ]; then
+        say "WARNING: GRO/GSO not changed: ethtool or the main interface is missing"
+        OFFLOAD_IFACE=
+    else
+        if [ ! -s "$OFFLOAD_SAVED" ]; then
+            was=$("$ETHTOOL_BIN" -k "$OFFLOAD_IFACE" 2>/dev/null | awk '
+                $1 == "generic-receive-offload:" {printf " gro %s", $2}
+                $1 == "generic-segmentation-offload:" {printf " gso %s", $2}
+                $1 == "tcp-segmentation-offload:" {printf " tso %s", $2}')
+            [ -z "$was" ] || printf '%s%s\n' "$OFFLOAD_IFACE" "$was" > "$OFFLOAD_SAVED" || exit 1
+        fi
+        "$ETHTOOL_BIN" -K "$OFFLOAD_IFACE" gro "$core_offload" gso "$core_offload" tso "$core_offload" \
+            >/dev/null 2>&1 || say "WARNING: $OFFLOAD_IFACE refused GRO/GSO/TSO $core_offload"
+    fi
+fi
 # The unit sets them again at every start, so they survive a reboot.
 core_sysctl_prestart() {
     local line
@@ -156,6 +182,9 @@ core_sysctl_prestart() {
         [ -n "$line" ] || continue
         printf 'ExecStartPre=-%s -w "%s=%s"\n' "$SYSCTL_BIN" "${line%% = *}" "${line#* = }"
     done <<< "$core_sysctl"
+    [ -z "$core_offload" ] || [ -z "$OFFLOAD_IFACE" ] ||
+        printf 'ExecStartPre=-%s -K %s gro %s gso %s tso %s\n' "$ETHTOOL_BIN" "$OFFLOAD_IFACE" \
+            "$core_offload" "$core_offload" "$core_offload"
 }
 
 # ---------------------------------------------------------------------
