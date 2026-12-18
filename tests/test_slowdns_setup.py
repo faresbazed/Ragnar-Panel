@@ -21,7 +21,7 @@ def load_patch_module():
 
 class SlowDNSSetupTests(unittest.TestCase):
     def run_setup(self, nameserver, stored_nameserver="", restart=False,
-                  existing=False, fail_insert=False, marker="turbo-v4.5\n", target="",
+                  existing=False, fail_insert=False, marker="turbo-v4.6\n", target="",
                   reapply=None, fail_once="", rotate=False, existing_socks_unit=None,
                   stored_mtu=None, core=None, core_after=None):
         with tempfile.TemporaryDirectory() as directory:

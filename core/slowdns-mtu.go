@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ const (
 	rescueTimeout   = 2 * time.Second
 	failBackoffMin  = 1 * time.Minute
 	failBackoffMax  = 16 * time.Minute
+	probeRetryMax   = 1 * time.Minute // the pause between probes stops doubling here
 	sessionIdle     = 2 * time.Minute
 	maxSessions     = 4096
 
@@ -183,6 +185,7 @@ type pathState struct {
 	failSize    int // probes of this size and above were lost
 	failUntil   time.Time
 	failBackoff time.Duration
+	probeFails  int // failed probes since the last one that was answered
 
 	una        uint32 // next sequence number the client expects
 	progressAt time.Time
@@ -266,18 +269,38 @@ func (st *pathState) probeTimeout() time.Duration {
 	return timeout
 }
 
+// jitter stretches d by up to half, so clients whose probes failed together
+// do not all probe again in the same instant.
+func jitter(d time.Duration) time.Duration {
+	return d + time.Duration(rand.Int63n(int64(d)/2+1))
+}
+
+// probePause is the wait before the next probe: -probe-retry, doubled for
+// every probe that failed since the last answered one.
+func probePause(fails int) time.Duration {
+	pause := probeRetry
+	for i := 1; i < fails && pause < probeRetryMax; i++ {
+		pause *= 2
+	}
+	if pause > probeRetryMax && probeRetry < probeRetryMax {
+		pause = probeRetryMax
+	}
+	return pause
+}
+
 // probeFailed falls back at once: the segment's next retransmission goes out
 // unpadded, and the failed size is not tried again until the backoff expires.
 func (st *pathState) probeFailed(id turbotunnel.ClientID, now time.Time) {
 	size := st.probeSize
 	st.probeSize = 0
-	st.nextProbe = now.Add(probeRetry)
+	st.probeFails++
+	st.nextProbe = now.Add(jitter(probePause(st.probeFails)))
 	if st.failBackoff == 0 {
 		st.failBackoff = failBackoffMin
 	} else if st.failSize == size && st.failBackoff < failBackoffMax {
 		st.failBackoff *= 2
 	}
-	st.failSize, st.failUntil = size, now.Add(st.failBackoff)
+	st.failSize, st.failUntil = size, now.Add(jitter(st.failBackoff))
 	log.Printf("client %x: %d-byte probe failed, staying at %d", id[:4], size, st.size)
 }
 
@@ -540,7 +563,7 @@ func observeIncoming(id turbotunnel.ClientID, p []byte) {
 		return
 	}
 	size := st.probeSize - st.probeShort
-	st.probeSize = 0
+	st.probeSize, st.probeFails = 0, 0
 	if size <= st.verified {
 		return
 	}
