@@ -122,8 +122,12 @@ func applyCoreSettings() error {
 			return fmt.Errorf("%s %d is outside %d-%d", v.name, v.value, v.lo, v.hi)
 		}
 	}
-	if probeTimeoutMax <= 0 || probeRetry <= 0 || tcpWriteWait <= 0 {
-		return fmt.Errorf("-probe-timeout, -probe-retry and -tcp-write-wait must be positive")
+	if probeTimeoutMax <= 0 || probeRetry <= 0 {
+		return fmt.Errorf("-probe-timeout and -probe-retry must be positive")
+	}
+	// A TCP peer that stops reading holds a send worker for this long.
+	if tcpWriteWait <= 0 || tcpWriteWait > time.Second {
+		return fmt.Errorf("-tcp-write-wait %v is outside 1ms-1s", tcpWriteWait)
 	}
 	if tcpFallback != "auto" && tcpFallback != "off" {
 		return fmt.Errorf("unknown -tcp-fallback %q (want auto or off)", tcpFallback)

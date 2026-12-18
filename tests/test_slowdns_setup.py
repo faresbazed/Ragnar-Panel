@@ -294,7 +294,7 @@ class SlowDNSSetupTests(unittest.TestCase):
         self.assertEqual((done.returncode, saved), (0, {}))
         for bad in ("queue_size=127", "queue_size=8193", "queue_size=abc", "workers=0", "workers=1 2",
                     "smux_stream=32", "kcp_window=31", "probe_timeout=99", "probe_step=7",
-                    "tcp_fallback=off", "tcp_conns=15", "tcp_conns=4097", "tcp_write_wait=9", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
+                    "tcp_fallback=off", "tcp_conns=15", "tcp_conns=4097", "tcp_write_wait=9", "tcp_write_wait=1001", "udp_mem=1 2", "udp_mem=3 2 1", "udp_mem=0 1 2",
                     "buffer_max=1024", "backlog=-1", "udp_buffer_min=1", "nonsense=1", "queue_size"):
             with self.subTest(bad=bad):
                 done, saved = run("set", bad, stored={"ns": "ns.example.com"})

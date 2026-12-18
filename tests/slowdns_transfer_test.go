@@ -564,5 +564,9 @@ func TestCoreSettings(t *testing.T) {
 	if applyCoreSettings() == nil {
 		t.Fatal("no TCP write wait accepted")
 	}
+	tcpWriteWait = 2 * time.Second
+	if applyCoreSettings() == nil {
+		t.Fatal("a TCP write wait over a second accepted")
+	}
 	tcpWriteWait = 100 * time.Millisecond
 }

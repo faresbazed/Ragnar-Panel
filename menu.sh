@@ -868,9 +868,9 @@ slowdns_core_menu() {
                read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
                [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
                    "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
-            t|T) paragraph "DNS over TCP 53, used by the adaptive and fixed MTU modes. Raise the write wait when clients have a high RTT." "$DIM"
+            t|T) paragraph "DNS over TCP 53, used by the adaptive and fixed MTU modes. Raise the write wait when clients have a high RTT; a client that stops reading holds a send worker that long." "$DIM"
                read -rp "Connections served at once, 16-4096 [keep $tcp_conns]: " v
-               read -rp "Write wait in ms, 10-5000 [keep $tcp_wait]: " w
+               read -rp "Write wait in ms, 10-1000 [keep $tcp_wait]: " w
                [[ -z $v$w ]] || slowdns_core_apply "$ns" set "tcp_conns=${v:-$tcp_conns}" "tcp_write_wait=${w:-$tcp_wait}" ;;
             r|R) read -rp "Reset every core setting to its default? [y/N]: " v
                case "$v" in y|Y|yes|YES) slowdns_core_apply "$ns" reset ;; esac ;;

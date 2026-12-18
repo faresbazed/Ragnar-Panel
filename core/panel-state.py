@@ -32,7 +32,7 @@ SLOWDNS_CORE = {
     "probe_retry": (1000, 100, 60000),          # ms
     "probe_step": (32, 8, 512),                 # bytes
     "tcp_conns": (512, 16, 4096),               # DNS-over-TCP fallback connections
-    "tcp_write_wait": (100, 10, 5000),          # ms a fallback response may take to send
+    "tcp_write_wait": (100, 10, 1000),          # ms; a stalled peer holds a send worker this long
 }
 SLOWDNS_CORE_SYSCTL = (("buffer_max", ("net.core.rmem_max", "net.core.wmem_max")),
                        ("udp_mem", ("net.ipv4.udp_mem",)),
