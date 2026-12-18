@@ -815,7 +815,7 @@ slowdns_core_menu() {
     # GRO, GSO and TSO as the main interface has them now.
     offload_value() {
         if [[ -n $1 ]]; then printf '%s' "${1^}"; return; fi
-        live=$(ip route show default 2>/dev/null | awk '/default/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+        live=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
         live=$([[ -n $live ]] && ethtool -k "$live" 2>/dev/null | awk '
             $1 == "generic-receive-offload:" {g = "GRO " $2}
             $1 == "generic-segmentation-offload:" {s = ", GSO " $2}
