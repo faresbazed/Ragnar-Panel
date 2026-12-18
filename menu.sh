@@ -779,7 +779,7 @@ slowdns_build() {
     if [[ ! -x /usr/local/bin/dnstt-server ]]; then
         kv "Build" "Not installed · use 1 or 7" "$Y"
     elif [[ -f $1/.turbo_kcp_patched ]] && [[ $(cat "$1/.turbo_kcp_patched" 2>/dev/null) == "turbo-v4.6" ]]; then
-        kv "Build" "Turbo v4 active (Adaptive EDNS)" "$G"
+        kv "Build" "Turbo v4 active (${2:-Adaptive} MTU)" "$G"
     elif [[ -f $1/.turbo_kcp_patched ]]; then
         kv "Build" "Turbo (older) · use 7 to upgrade" "$Y"
     else
@@ -802,9 +802,9 @@ slowdns_core_apply() {
     pause
 }
 slowdns_core_menu() {
-    local ns=$1 tsv v w x live
+    local ns=$1 mtu_label=$2 tsv v w x live
     local buffer_max udp_mem backlog udp_min queue workers smux_stream smux_session window
-    local probe_timeout probe_retry probe_step tcp_conns tcp_wait offload custom
+    local probe_timeout probe_retry probe_step tcp_conns tcp_wait congestion offload custom
     # A kernel value nobody set shows what the server is using now.
     kernel_value() {
         if [[ -n $1 ]]; then printf '%s' "$1"; return; fi
@@ -830,14 +830,16 @@ slowdns_core_menu() {
             paragraph "Reset to defaults to repair them." "$DIM"
             custom='?'
         else
-            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min offload queue workers smux_stream \
+            IFS=$'\x1f' read -r buffer_max udp_mem backlog udp_min congestion offload queue workers smux_stream \
                 smux_session window probe_timeout probe_retry probe_step tcp_conns tcp_wait custom <<<"$tsv"
         fi
+        [[ -z $mtu_label ]] || kv "MTU mode" "$mtu_label"
         section "KERNEL"
         opt 1 "rmem_max / wmem_max" "$(kernel_value "$buffer_max" net.core.rmem_max)"
         opt 2 "udp_mem" "$(kernel_value "$udp_mem" net.ipv4.udp_mem)"
         opt 3 "netdev_max_backlog" "$(kernel_value "$backlog" net.core.netdev_max_backlog)"
         opt 4 "udp_rmem_min / wmem_min" "$(kernel_value "$udp_min" net.ipv4.udp_rmem_min)"
+        opt c "TCP congestion control" "$(kernel_value "$congestion" net.ipv4.tcp_congestion_control)"
         opt g "GRO / GSO / TSO" "$(offload_value "$offload")"
         section "DNSTT ENGINE"
         opt 5 "QueueSize" "$queue packets"
@@ -880,6 +882,16 @@ slowdns_core_menu() {
                read -rp "Stop when the gap is under this many bytes, 8-512 [keep $probe_step]: " x
                [[ -z $v$w$x ]] || slowdns_core_apply "$ns" set "probe_timeout=${v:-$probe_timeout}" \
                    "probe_retry=${w:-$probe_retry}" "probe_step=${x:-$probe_step}" ;;
+            c|C) echo "  1) BBR      with the fq queue discipline"
+               echo "  2) CUBIC"
+               echo "  3) Default  leave it to the server"
+               read -rp "TCP congestion control [keep]: " v
+               case "$v" in
+                   '') ;; 1) slowdns_core_apply "$ns" set congestion=bbr ;;
+                   2) slowdns_core_apply "$ns" set congestion=cubic ;;
+                   3) slowdns_core_apply "$ns" set congestion=default ;;
+                   *) invalid_choice ;;
+               esac ;;
             g|G) echo "  1) On       ethtool -K <main interface> gro on gso on tso on"
                echo "  2) Off"
                echo "  3) Default  leave it to the server"
@@ -908,7 +920,7 @@ slowdns_menu() {
     local SD="$RAGNAR_DIR/slowdns"
     while true; do
         page_header "SlowDNS / DNSTT" "DNS tunnel settings and diagnostics."
-        local sd_tsv ns pub mtu resolver target mode
+        local sd_tsv ns pub mtu resolver target mode mtu_label
         sd_tsv=$(python3 - "$RAGNAR_DIR/settings.json" <<'PY' 2>/dev/null
 import json, sys
 try:
@@ -935,13 +947,14 @@ PY
             *) kv "Resolver" "$resolver:53" ;;
         esac
         case "$mode" in
-            adaptive) kv "MTU" "Adaptive · 512 up to $mtu" ;;
-            fixed) kv "MTU" "Fixed · $mtu" ;;
-            stable) kv "MTU" "Stable · 512-byte packets" ;;
-            auto) kv "MTU" "Auto · per client, 512 up to $mtu" ;;
-            *) kv "MTU" "Unknown mode: $mode" "$R" ;;
+            adaptive) mtu_label="Adaptive · 512 up to $mtu" ;;
+            fixed) mtu_label="Fixed · $mtu" ;;
+            stable) mtu_label="Stable · 512-byte packets" ;;
+            auto) mtu_label="Auto · per client, 512 up to $mtu" ;;
+            *) mtu_label="Unknown mode: $mode" ;;
         esac
-        slowdns_build "$SD"
+        kv "MTU" "$mtu_label" "$([[ $mtu_label == Unknown* ]] && echo "$R")"
+        slowdns_build "$SD" "${mtu_label%% *}"
         kv "Public key" "${pub:-Not generated}"
         section "PACKET PATH"
         facts "Ingress" "UDP :53" "DNSTT" "127.0.0.1:5300" "SSH" "127.0.0.1:$target"
@@ -951,10 +964,10 @@ PY
         opt 2 "Run diagnostics" "Check UDP listener and NS delegation"
         opt 3 "Change SSH backend" "OpenSSH :22 or Dropbear :109"
         opt 4 "Set resolver" "Save the client resolver"
-        opt 5 "Set MTU mode" "Stable, adaptive, fixed or auto"
+        opt 5 "Set MTU mode (now ${mtu_label%% *})" "Stable, adaptive, fixed or auto"
         opt 6 "Replace server keys" "Generate a new key pair" warn
         opt 7 "Rebuild SlowDNS" "Keep the current settings and keys"
-        opt c "SlowDNS core settings" "Kernel, offload, queues, KCP, probing"
+        opt c "SlowDNS core settings" "Kernel, BBR, offload, queues, KCP, probing"
         section "SERVICE"
         opt 8 "Restart SlowDNS" "Restart with the current settings"
         opt 9 "Stop & disable SlowDNS" "Disable automatic startup" warn
@@ -1017,7 +1030,7 @@ except Exception:
             6) RAGNAR_SLOWDNS_ROTATE=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" &&
                    echo "New public key: $(cat "$SD/server.pub" 2>/dev/null)"
                pause ;;
-            c|C) slowdns_core_menu "$ns" ;;
+            c|C) slowdns_core_menu "$ns" "$mtu_label" ;;
             7) RAGNAR_SLOWDNS_REBUILD=1 bash "$RAGNAR_DIR/core/slowdns-setup.sh" ||
                    echo "SlowDNS rebuild or setup failed"
                pause ;;

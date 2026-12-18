@@ -204,8 +204,9 @@ conntrack headroom, `LimitNOFILE` everywhere.
   for an explicit restart, which disconnects active clients.
   **SlowDNS core settings** in the same menu edits the kernel UDP
   values (`rmem_max`/`wmem_max`, `udp_mem`, `netdev_max_backlog`,
-  `udp_rmem_min`/`udp_wmem_min`), GRO/GSO/TSO on the main
-  interface and the DNSTT engine values
+  `udp_rmem_min`/`udp_wmem_min`), TCP congestion control (BBR with
+  `fq`, or CUBIC), GRO/GSO/TSO on the main interface and the DNSTT
+  engine values
   (QueueSize, sendLoop workers, SMUX buffers, KCP window, adaptive
   probe timing, TCP fallback connections and write wait; 512 and
   100 ms by default). Only changed values are saved, in

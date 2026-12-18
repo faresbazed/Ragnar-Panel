@@ -43,7 +43,7 @@ systemctl() {
 }
 ss() { :; }
 dnstm() { :; }
-slowdns_build() { kv Build 'Turbo patch active' "$G"; }
+slowdns_build() { kv Build "Turbo patch active ($2 MTU)" "$G"; }
 """
 SETTINGS = {"ns": "ns.example.test", "slowdns_target": 109, "slowdns_mtu": 1232,
             "slowdns_pubkey": "0123456789abcdef" * 4, "slowdns_resolver": "192.0.2.53"}
@@ -177,7 +177,15 @@ fi
                               ('"stable"', "Stable · 512-byte packets"), ('"fixed"', "Fixed · 1400"),
                               ('"bogus"', "Unknown mode: bogus")):
             (self.base / "settings.json").write_text('{"slowdns_mtu":1400,"slowdns_mtu_mode":%s}' % stored)
-            self.assertRegex(self.render("slowdns", 80, keys="0\n"), r"MTU\s+" + shown)
+            text = self.render("slowdns", 80, keys="c\n0\n0\n")
+            self.assertRegex(text, r"MTU\s+" + shown)
+            # The build line, the mode entry and the core settings name it too.
+            name = shown.split()[0]
+            self.assertRegex(text, r"Build\s+Turbo patch active \(%s MTU\)" % name)
+            self.assertIn("Set MTU mode (now %s)" % name, text)
+            # Phone-width screens drop option descriptions, so the label carries it.
+            self.assertIn("Set MTU mode (now %s)" % name, self.render("slowdns", 45, keys="0\n"))
+            self.assertRegex(text, r"MTU mode\s+" + shown)
         (self.base / "settings.json").write_text('{"slowdns_mtu":1400}')
         self.assertRegex(self.render("slowdns", 80, keys="0\n"), r"MTU\s+Auto · per client, 512 up to 1400")
 
@@ -189,13 +197,14 @@ fi
         saved = lambda: json.loads((self.base / "settings.json").read_text()).get("slowdns_core")
 
         text = self.render("slowdns", 96, keys="c\n0\n0\n")
-        self.assertRegex(text, r"SlowDNS core settings\s+Kernel, offload, queues, KCP, probing")
+        self.assertRegex(text, r"SlowDNS core settings\s+Kernel, BBR, offload, queues, KCP, probing")
         for row in (r"rmem_max / wmem_max\s+unknown \(default\)", r"udp_mem\s+unknown \(default\)",
                     r"netdev_max_backlog\s+unknown \(default\)", r"udp_rmem_min / wmem_min\s+unknown \(default\)",
                     r"QueueSize\s+2048 packets", r"sendLoop workers\s+16",
                     r"SMUX buffers\s+4 MB per stream, 16 MB per session", r"KCP window\s+2048 packets",
                     r"Probe logic\s+Timeout 1000 ms, retry 1000 ms, step 32 bytes",
                     r"TCP fallback\s+512 connections, 100 ms write wait",
+                    r"TCP congestion control\s+unknown \(default\)",
                     r"GRO / GSO / TSO\s+unknown \(default\)",
                     r"Every setting is at its default\.", r"Reset to defaults"):
             self.assertRegex(text, row)
@@ -203,23 +212,25 @@ fi
         self.assertIsNone(saved())
 
         keys = ("c\n1\n134217728\n\n2\n100000  200000 400000\n\n3\n65536\n\n4\n131072\n\n"
-                "5\n4096\n\n6\n32\n\n7\n8\n\n\n8\n4096\n\n9\n\n2000\n\n\nt\n1024\n\n\ng\n1\n\n0\n0\n")
+                "5\n4096\n\n6\n32\n\n7\n8\n\n\n8\n4096\n\n9\n\n2000\n\n\nt\n1024\n\n\nc\n1\n\ng\n1\n\n0\n0\n")
         text = self.render("slowdns", 96, keys=keys)
-        self.assertEqual(text.count("APPLIED ARGS=0"), 11)
+        self.assertEqual(text.count("APPLIED ARGS=0"), 12)
         self.assertEqual(saved(), {
             "buffer_max": 134217728, "udp_mem": "100000 200000 400000", "backlog": 65536,
             "udp_buffer_min": 131072, "queue_size": 4096, "workers": 32, "smux_stream": 8,
-            "kcp_window": 4096, "probe_retry": 2000, "tcp_conns": 1024, "offload": "on"})
+            "kcp_window": 4096, "probe_retry": 2000, "tcp_conns": 1024, "congestion": "bbr",
+            "offload": "on"})
         for row in (r"rmem_max / wmem_max\s+134217728\n", r"udp_mem\s+100000 200000 400000\n",
                     r"SMUX buffers\s+8 MB per stream, 16 MB per session",
                     r"Probe logic\s+Timeout 1000 ms, retry 2000 ms, step 32 bytes",
-                    r"TCP fallback\s+1024 connections, 100 ms write wait", r"GRO / GSO / TSO\s+On\n",
-                    r"Changed from the defaults: 11\."):
+                    r"TCP fallback\s+1024 connections, 100 ms write wait",
+                    r"TCP congestion control\s+bbr\n", r"GRO / GSO / TSO\s+On\n",
+                    r"Changed from the defaults: 12\."):
             self.assertRegex(text, row)
 
         # Blank answers and refused values change nothing and do not restart SlowDNS.
         before = saved()
-        text = self.render("slowdns", 96, keys="c\n5\n\n7\n\n\n9\n\n\n\nt\n\n\ng\n\nr\n\n"
+        text = self.render("slowdns", 96, keys="c\n5\n\n7\n\n\n9\n\n\n\nt\n\n\nc\n\ng\n\nr\n\n"
                                                   "5\n12\n\n7\n64\n\n\n2\n3 2 1\n\n0\n0\n")
         self.assertNotIn("APPLIED", text)
         self.assertIn("SlowDNS queue_size must be between 128 and 8192", text)
@@ -230,6 +241,9 @@ fi
         # "default" restores one value; reset restores them all.
         text = self.render("slowdns", 96, keys="c\n5\ndefault\n\n0\n0\n")
         self.assertNotIn("queue_size", saved())
+        text = self.render("slowdns", 96, keys="c\nc\n3\n\n0\n0\n")
+        self.assertNotIn("congestion", saved())
+        self.assertRegex(text, r"TCP congestion control\s+unknown \(default\)")
         text = self.render("slowdns", 96, keys="c\ng\n3\n\n1\ndefault\n\n0\n0\n")
         self.assertNotIn("Panel state error", text)
         self.assertEqual(text.count("APPLIED ARGS=0"), 2)
