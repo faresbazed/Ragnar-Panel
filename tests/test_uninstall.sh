@@ -145,7 +145,10 @@ reject $'y\nn'
 [ -f "$state/original/etc/iptables/rules.v4" ]
 ! grep '^userdel ' /calls || exit 1
 rm /fail-start
+mkdir -p "$base/slowdns"
+echo 'net.ipv4.udp_mem = 1 2 3' > "$base/slowdns/.core_sysctl_saved"
 run $'y\ny' >/receipt
+[ "$(grep -n '^sysctl ' /calls | tail -2 | cut -d: -f2- | tr '\n' '|')" = 'sysctl -w net.ipv4.udp_mem=1 2 3|sysctl --system|' ]
 grep -Fq '05 / REMOVAL RECEIPT' /receipt
 grep -Eq 'COMPLETE +Ragnar Panel removed' /receipt
 grep -Fq 'Deletion selected for eligible listed Linux accounts.' /receipt
